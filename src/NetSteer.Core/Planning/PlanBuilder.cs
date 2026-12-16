@@ -38,9 +38,12 @@ internal sealed class PlanBuilder
             PlanRule(rule);
         }
 
+        var desired = new DesiredState { Metrics = _metrics, Routes = _routes, Nrpt = _nrpt, Firewall = _firewall };
+        _refusals.AddRange(Guardrails.Check(desired, _host, _protected));
+
         return new Plan
         {
-            Desired = new DesiredState { Metrics = _metrics, Routes = _routes, Nrpt = _nrpt, Firewall = _firewall },
+            Desired = desired,
             Rules = _statuses,
             PrimaryNetworkId = primary,
             PrimaryManagedByVpn = _host.Vpn.TunnelsEverything,
