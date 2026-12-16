@@ -1,7 +1,10 @@
 using System.Security.Cryptography;
 using NetSteer.Contracts.Signing;
 using NetSteer.Core.Configuration;
+using System.Net;
+using NetSteer.Platform;
 using NetSteer.Service;
+using NetSteer.Service.Pipe;
 using NetSteer.Tests.Support;
 
 namespace NetSteer.Tests.Service;
@@ -307,5 +310,127 @@ public sealed class SettingsControlTests : IDisposable
 
         Assert.NotNull(switched.Error);
         Assert.Empty(loop.SkippedPrimaries);
+    }
+
+    // 파이프로 오가는 경우
+
+    private static readonly CallerIdentity PlainUser = new(@"PC\kim", IsElevatedAdmin: false, IsOperator: false);
+    private static readonly CallerIdentity AdminCaller = new(Admin, IsElevatedAdmin: true, IsOperator: false);
+
+    private PipeDispatcher Dispatcher(ServiceLoop loop) => new(loop.Engine, new Diagnostics(_f.Platform.Services()), _log.Add, control: loop);
+
+    [Fact]
+    public async Task Plain_user_cannot_save_settings_or_switch_primary_through_the_pipe()
+    {
+        using var loop = await StartStandaloneAsync();
+        var pipe = Dispatcher(loop);
+        var before = File.ReadAllText(Files.ConfigPath);
+
+        var save = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.ApplySettings) { Settings = WithExtraRule(EngineFixture.LabConfig(), Rule("장비", "10.40.0.0/16")) }, PlainUser, CancellationToken.None);
+        var change = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.SwitchPrimary), PlainUser, CancellationToken.None);
+        var clear = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.ClearPrimaryOverride), PlainUser, CancellationToken.None);
+
+        Assert.False(save.Ok);
+        Assert.False(change.Ok);
+        Assert.False(clear.Ok);
+        Assert.Equal(before, File.ReadAllText(Files.ConfigPath));
+        Assert.Empty(loop.SkippedPrimaries);
+        Assert.Equal(3, _log.Count(l => l.StartsWith("거부:", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Settings_saved_through_the_pipe_are_kept_and_listed_in_history()
+    {
+        using var loop = await StartStandaloneAsync();
+        var pipe = Dispatcher(loop);
+
+        var saved = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.ApplySettings) { Settings = WithExtraRule(EngineFixture.LabConfig(), Rule("장비", "10.40.0.0/16")) }, AdminCaller, CancellationToken.None);
+        var status = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.Status), PlainUser, CancellationToken.None);
+        var keep = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.Keep) { ApplyId = saved.ApplyId }, AdminCaller, CancellationToken.None);
+        var history = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.ListHistory), PlainUser, CancellationToken.None);
+        var record = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.ReadHistory) { HistoryId = history.History[0].Id }, PlainUser, CancellationToken.None);
+        var read = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.ReadSettings), PlainUser, CancellationToken.None);
+
+        Assert.True(saved.Ok, saved.Error);
+        Assert.Equal(CycleOutcome.AwaitingConfirm, saved.Outcome);
+        Assert.NotNull(status.Status!.ConfirmDeadline);
+        Assert.True(keep.Ok, keep.Error);
+        Assert.Equal(Admin, Assert.Single(history.History).User);
+        Assert.Equal(2, record.HistoryRecord!.Config!.Rules.Count);
+        Assert.Equal(2, read.Saved!.Config.Rules.Count);
+        Assert.Equal(2, Files.LoadConfig().Rules.Count);
+    }
+
+    [Fact]
+    public async Task Invalid_settings_through_the_pipe_come_back_with_the_reasons()
+    {
+        using var loop = await StartStandaloneAsync();
+        var pipe = Dispatcher(loop);
+        var broken = WithExtraRule(EngineFixture.LabConfig(), Rule("장비", "10.40.0.0/16") with { Use = "nowhere" });
+
+        var preview = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.PreviewSettings) { Settings = broken }, PlainUser, CancellationToken.None);
+        var save = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.ApplySettings) { Settings = broken }, AdminCaller, CancellationToken.None);
+
+        Assert.False(preview.Ok);
+        Assert.NotEmpty(preview.Issues);
+        Assert.False(save.Ok);
+        Assert.NotEmpty(save.Issues);
+        Assert.Single(Files.LoadConfig().Rules);
+    }
+
+    [Fact]
+    public async Task Preview_marks_changes_to_a_route_a_remote_session_is_using()
+    {
+        using var loop = await StartStandaloneAsync();
+        var pipe = Dispatcher(loop);
+        _f.Platform.RemotePeers.Add(IPAddress.Parse("10.40.1.2"));
+        var config = WithExtraRule(WithExtraRule(EngineFixture.LabConfig(), Rule("장비", "10.40.0.0/16")), Rule("창고", "10.50.0.0/16"));
+
+        var preview = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.PreviewSettings) { Settings = config }, PlainUser, CancellationToken.None);
+
+        Assert.True(preview.Ok, preview.Error);
+        Assert.True(Assert.Single(preview.Changes, c => c.Rule == "장비").AffectsRemoteSession);
+        Assert.False(Assert.Single(preview.Changes, c => c.Rule == "창고").AffectsRemoteSession);
+        Assert.DoesNotContain(_f.Platform.Writes, w => w.Contains("10.40", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Route_test_resolves_a_domain_and_shows_the_real_route_and_connection()
+    {
+        using var loop = await StartStandaloneAsync();
+        var pipe = Dispatcher(loop);
+        _f.Platform.Dns["lab.example"] = [IPAddress.Parse("10.30.1.1")];
+        _f.Platform.BestRoutes["10.30.1.1"] = new BestRoute(Ids.WiredGuid, IPAddress.Parse("192.168.0.1"), 35);
+        _f.Platform.ProbeResults["tcp://10.30.1.1:22"] = false;
+
+        var test = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.RouteTest) { Address = "lab.example", Port = 22 }, PlainUser, CancellationToken.None);
+        var unknown = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.RouteTest) { Address = "nothing.example" }, PlainUser, CancellationToken.None);
+
+        Assert.True(test.Ok, test.Error);
+        Assert.Equal("home", test.RouteTest!.NetworkId);
+        Assert.Equal("실험실", test.RouteTest.Rule);
+        Assert.Equal([IPAddress.Parse("10.30.1.1")], test.RouteTest.Resolved);
+        Assert.Equal(Ids.WiredGuid, test.RouteTest.Actual!.AdapterId);
+        Assert.False(test.RouteTest.Connected);
+        Assert.False(unknown.Ok);
+        Assert.Contains("nothing.example", unknown.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Status_shows_adapters_primary_health_and_a_temporary_switch()
+    {
+        using var loop = await StartStandaloneAsync();
+        var pipe = Dispatcher(loop);
+
+        var switched = await pipe.HandleAsync(new PipeRequest(PipeRequestKind.SwitchPrimary), AdminCaller, CancellationToken.None);
+        var status = (await pipe.HandleAsync(new PipeRequest(PipeRequestKind.Status), PlainUser, CancellationToken.None)).Status!;
+
+        Assert.True(switched.Ok, switched.Error);
+        Assert.Equal(["wifi"], status.SkippedPrimaries);
+        Assert.Equal("home", status.PrimaryNetworkId);
+        Assert.Equal(2, status.Adapters.Count);
+        Assert.Contains(status.Adapters, a => a.NetworkId == "wifi" && a.Adapter.Ssid == "HOME-5G");
+        Assert.NotNull(status.Health);
+        Assert.Null(status.Policy);
     }
 }

@@ -150,6 +150,17 @@ public class WindowsPlatformTests
     }
 
     [WindowsFact]
+    public void Best_route_to_an_internet_address_leaves_through_an_adapter_with_a_gateway()
+    {
+        var host = WindowsPlatform.Create().Host.ReadHost();
+        var best = new WindowsBestRoute(new WindowsMetricStore()).Find(IPAddress.Parse("1.1.1.1"));
+
+        Assert.NotNull(best);
+        Assert.Contains(host.Adapters, a => a.Id == best.AdapterId && a.Gateways.Count > 0);
+        Assert.True(best.Metric > 0);
+    }
+
+    [WindowsFact]
     public void Remote_sessions_can_be_listed()
     {
         Assert.NotNull(new TcpRemoteSessions().ActiveRemotePeers());

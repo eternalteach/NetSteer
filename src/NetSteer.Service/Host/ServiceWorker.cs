@@ -23,7 +23,7 @@ internal sealed partial class ServiceWorker(ILogger<ServiceWorker> logger) : Bac
         notifier.Changed += (_, _) => loop.Debouncer.Signal();
 
         await Guard(() => loop.StartAsync(stoppingToken)).ConfigureAwait(false);
-        var dispatcher = new PipeDispatcher(loop.Engine, new Diagnostics(platform), Audit, () => loop.Settings);
+        var dispatcher = new PipeDispatcher(loop.Engine, new Diagnostics(platform), Audit, control: loop);
         var pipes = new PipeServer(dispatcher, Error).RunAsync(stoppingToken);
 
         using var timer = new PeriodicTimer(TickInterval);

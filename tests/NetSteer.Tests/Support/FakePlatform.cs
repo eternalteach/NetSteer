@@ -8,8 +8,11 @@ namespace NetSteer.Tests.Support;
 
 /// <summary>메모리 안의 가짜 Windows. 모든 쓰기를 Writes에 남기고, FailOn으로 특정 쓰기를 실패시킨다.</summary>
 internal sealed class FakePlatform :
-    IHostReader, IRouteStore, IMetricStore, INrptStore, IFirewallStore, IProbe, IDomainResolver, IRemoteSessions, IDhcp
+    IHostReader, IRouteStore, IMetricStore, INrptStore, IFirewallStore, IProbe, IDomainResolver, IRemoteSessions, IDhcp, IBestRoute
 {
+    /// <summary>주소 문자열 → Windows가 고를 실제 경로.</summary>
+    public Dictionary<string, BestRoute> BestRoutes { get; } = new(StringComparer.Ordinal);
+
     public HostSnapshot Host { get; set; } = new();
 
     public List<RouteItem> RouteTable { get; } = [];
@@ -37,7 +40,9 @@ internal sealed class FakePlatform :
 
     public bool FirewallLocalRules { get; set; } = true;
 
-    public PlatformServices Services() => new(this, this, this, this, this, this, this, this, this);
+    public PlatformServices Services() => new(this, this, this, this, this, this, this, this, this) { BestRoute = this };
+
+    public BestRoute? Find(IPAddress destination) => BestRoutes.GetValueOrDefault(destination.ToString());
 
     public HostSnapshot ReadHost() => Host with { FirewallLocalRulesApply = FirewallLocalRules };
 

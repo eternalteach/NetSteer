@@ -30,6 +30,9 @@ public sealed record PrimaryHealthState(string? NetworkId, int ConsecutiveFailur
     public static PrimaryHealthState Unknown { get; } = new(null, 0, false, null);
 }
 
+/// <summary>저장된 설정 파일 그대로(화면이 고칠 원본). Locks는 관리 모드에서 확인된 정책의 잠금.</summary>
+public sealed record SavedSettings(NetSteerConfig Config, LocalLayer Local, PolicyLocks? Locks);
+
 /// <summary>현황 화면의 정책 칸.</summary>
 public sealed record PolicyState(string Group, long? Version, DateTimeOffset? CheckedAt, string? LastResult);
 
@@ -37,6 +40,8 @@ public sealed record PolicyState(string Group, long? Version, DateTimeOffset? Ch
 public interface ISettingsControl
 {
     EffectiveSettings Settings { get; }
+
+    SavedSettings Saved { get; }
 
     PrimaryHealthState Health { get; }
 

@@ -95,7 +95,7 @@ public sealed class PipeTests : IDisposable
         var web = await dispatcher.HandleAsync(new PipeRequest(PipeRequestKind.RouteTest) { Address = "93.184.216.34" }, User, CancellationToken.None);
 
         Assert.True(preview.Ok);
-        Assert.Contains(preview.Changes, c => c.StartsWith("Add route", StringComparison.Ordinal));
+        Assert.Contains(preview.Changes, c => c.Text.StartsWith("Add route", StringComparison.Ordinal));
         Assert.Equal("home", lab.RouteTest!.NetworkId);
         Assert.Equal("실험실", lab.RouteTest.Rule);
         Assert.Equal("wifi", web.RouteTest!.NetworkId);

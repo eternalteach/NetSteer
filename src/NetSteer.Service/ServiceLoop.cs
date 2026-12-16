@@ -97,6 +97,8 @@ public sealed class ServiceLoop : ISettingsControl, IDisposable
 
     public EffectiveSettings Settings { get; private set; }
 
+    public SavedSettings Saved => new(_pc, _local, _pc.Management?.Mode == ManagementMode.Managed ? _fetcher?.Current?.Locks : null);
+
     public PrimaryHealthState Health { get; private set; } = PrimaryHealthState.Unknown;
 
     /// <summary>[다음 순위로 전환]으로 건너뛰는 대표망. 저장된 순서는 그대로다.</summary>

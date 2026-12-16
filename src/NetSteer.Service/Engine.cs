@@ -105,6 +105,9 @@ public sealed class Engine : IDisposable
     /// <summary>마지막 주기 결과. 파이프의 상태 읽기가 쓴다.</summary>
     public CycleResult? LastResult { get; private set; }
 
+    /// <summary>지금 원격 접속(RDP, SSH)의 상대 주소. 미리보기에서 걸리는 변경을 표시하는 데 쓴다.</summary>
+    public IReadOnlyList<System.Net.IPAddress> ActiveRemotePeers() => _platform.RemoteSessions.ActiveRemotePeers();
+
     public Task<CycleResult> RunCycleAsync(CycleTrigger trigger, CancellationToken cancellationToken) =>
         LockedAsync(async () => LastResult = await RunCycleCoreAsync(trigger, cancellationToken).ConfigureAwait(false), cancellationToken);
 
@@ -264,7 +267,15 @@ public sealed class Engine : IDisposable
         IReadOnlyList<System.Net.IPAddress> resolved = [];
         if (!System.Net.IPAddress.TryParse(target, out var address))
         {
-            resolved = await _platform.Resolver.ResolveAsync(target, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                resolved = await _platform.Resolver.ResolveAsync(target, cancellationToken).ConfigureAwait(false);
+            }
+            catch (System.Net.Sockets.SocketException ex)
+            {
+                throw new InvalidOperationException($"{target}의 주소를 찾지 못했습니다: {ex.Message}", ex);
+            }
+
             address = (resolved.Count > 0 ? resolved[0] : null) ?? throw new InvalidOperationException($"{target}의 주소를 찾지 못했습니다.");
         }
 
