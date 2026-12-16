@@ -88,6 +88,8 @@ internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error
 
     private static CallerIdentity Identify(NamedPipeServerStream pipe)
     {
+        // 그룹 이름 조회(LSA)는 호출자 토큰으로 가장한 상태에서는 거부되므로 먼저 서비스 권한으로 한다.
+        var operators = OperatorsSid();
         CallerIdentity? caller = null;
         pipe.RunAsClient(() =>
         {
@@ -96,7 +98,7 @@ internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error
             caller = new CallerIdentity(
                 identity.Name,
                 IsElevatedAdmin: principal.IsInRole(WindowsBuiltInRole.Administrator),
-                IsOperator: OperatorsSid() is { } sid && principal.IsInRole(sid));
+                IsOperator: operators is not null && principal.IsInRole(operators));
         });
         return caller ?? throw new UnauthorizedAccessException("파이프 호출자를 확인하지 못함");
     }
