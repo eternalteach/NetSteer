@@ -18,20 +18,30 @@ public sealed record DesiredState
     public IReadOnlyList<FirewallItem> Firewall { get; init; } = [];
 }
 
-/// <summary>어댑터의 주소 체계별 인터페이스 메트릭(수동 고정).</summary>
-public sealed record MetricItem(Guid AdapterId, AddressFamily Family, int Metric)
+/// <summary>NetSteer가 Windows에 만드는 항목 하나. Key가 같으면 같은 항목이다.</summary>
+public interface IPlanItem
 {
+    string Key { get; }
+
+    string Rule { get; }
+}
+
+/// <summary>어댑터의 주소 체계별 인터페이스 메트릭(수동 고정).</summary>
+public sealed record MetricItem(Guid AdapterId, AddressFamily Family, int Metric) : IPlanItem
+{
+    public string Rule => "대표망";
+
     public string Key => $"metric|{AdapterId}|{Family}";
 }
 
 /// <summary>활성 저장소에만 넣는 정적 경로. NextHop이 null이면 연결된 대역(on-link).</summary>
-public sealed record RouteItem(IpPrefix Destination, Guid AdapterId, IPAddress? NextHop, int Metric, string Rule)
+public sealed record RouteItem(IpPrefix Destination, Guid AdapterId, IPAddress? NextHop, int Metric, string Rule) : IPlanItem
 {
     public string Key => $"route|{Destination}|{AdapterId}|{NextHop}";
 }
 
 /// <summary>NRPT 규칙. 표시 이름은 "NetSteer:" + 규칙 이름.</summary>
-public sealed record NrptItem(string Namespace, IReadOnlyList<IPAddress> Servers, string Rule)
+public sealed record NrptItem(string Namespace, IReadOnlyList<IPAddress> Servers, string Rule) : IPlanItem
 {
     public string Key => $"nrpt|{Namespace}";
 
@@ -45,7 +55,7 @@ public sealed record NrptItem(string Namespace, IReadOnlyList<IPAddress> Servers
 /// 영구 방화벽 차단 규칙. AppPath가 null이면 모든 프로그램, AdapterId가 null이면 모든 인터페이스,
 /// RemotePrefixes가 비면 모든 목적지.
 /// </summary>
-public sealed record FirewallItem(string Name, string? AppPath, Guid? AdapterId, IReadOnlyList<IpPrefix> RemotePrefixes, string Rule)
+public sealed record FirewallItem(string Name, string? AppPath, Guid? AdapterId, IReadOnlyList<IpPrefix> RemotePrefixes, string Rule) : IPlanItem
 {
     public const string NamePrefix = "NetSteer:";
 
