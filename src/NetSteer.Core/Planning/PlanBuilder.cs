@@ -19,6 +19,7 @@ internal sealed class PlanBuilder
     private readonly List<RuleStatus> _statuses = [];
     private readonly List<Issue> _warnings = [];
     private readonly List<Issue> _refusals = [];
+    private AdapterMatch? _primary;
 
     public PlanBuilder(NetSteerConfig config, HostSnapshot host, ProtectedList protectedList)
     {
@@ -51,6 +52,7 @@ internal sealed class PlanBuilder
     private string? PlanPrimary()
     {
         var primary = _config.Primary.Order.FirstOrDefault(id => Connected(id) is not null);
+        _primary = primary is null ? null : Connected(primary);
         foreach (var match in _matches.Where(m => m.Adapter.Kind != AdapterKind.Vpn && !IsReadOnly(m.NetworkId)))
         {
             var metric = primary is not null && match.NetworkId == primary ? Planner.PrimaryMetric : OtherMetric(match.NetworkId);
@@ -82,9 +84,11 @@ internal sealed class PlanBuilder
         var (exit, networkId, usingFallback) = ChooseExit(rule);
         if (exit is not null)
         {
+            AddNrpt(rule, targets.Domains, networkId!, exit.Adapter);
             if (!IsReadOnly(networkId))
             {
                 AddRoutes(rule, targets.Prefixes, exit.Adapter);
+                AddDomainRoutes(rule, targets.Domains, exit.Adapter);
             }
 
             _statuses.Add(new RuleStatus(rule.Name, usingFallback ? RuleState.UsingFallback : RuleState.Applied, networkId, null));
@@ -93,7 +97,13 @@ internal sealed class PlanBuilder
 
         if (rule.WhenDown == WhenDown.Block)
         {
-            _firewall.Add(new FirewallItem(FirewallItem.NamePrefix + rule.Name, null, null, targets.Prefixes, rule.Name));
+            // 도메인은 막힌 동안에도 그 망의 DNS로만 묻게 둬서 이름이 공용 DNS로 새지 않게 한다.
+            AddNrpt(rule, targets.Domains, rule.Use, null);
+            if (targets.Prefixes.Count > 0)
+            {
+                _firewall.Add(new FirewallItem(FirewallItem.NamePrefix + rule.Name, null, null, targets.Prefixes, rule.Name));
+            }
+
             _statuses.Add(new RuleStatus(rule.Name, RuleState.Blocked, null, "사용할 네트워크가 모두 없어 막았습니다."));
             return;
         }
@@ -148,6 +158,88 @@ internal sealed class PlanBuilder
 
             _routes.Add(new RouteItem(prefix, adapter.Id, adapter.Gateway(prefix.Family), Planner.RouteMetric, rule.Name));
         }
+    }
+
+    private void AddNrpt(Rule rule, IReadOnlyList<string> domains, string networkId, AdapterState? exit)
+    {
+        if (domains.Count == 0)
+        {
+            return;
+        }
+
+        var configured = _networks.TryGetValue(networkId, out var network) ? network.Dns : [];
+        var servers = configured.Count > 0 ? configured : exit?.DnsServers ?? [];
+        if (servers.Count == 0)
+        {
+            _warnings.Add(Issue.Warning(IssueCode.InvalidValue, rule.Name, $"'{networkId}' 망의 DNS 서버를 알 수 없어 도메인 규칙을 넣지 않았습니다."));
+            return;
+        }
+
+        foreach (var domain in domains)
+        {
+            _nrpt.Add(new NrptItem(domain, servers, rule.Name));
+        }
+    }
+
+    /// <summary>해석된 IP를 /32·/128 경로로. 허용 대역 안, 보호 주소 밖, 규칙당 상한까지만(보안 설계 8번).</summary>
+    private void AddDomainRoutes(Rule rule, IReadOnlyList<string> domains, AdapterState exit)
+    {
+        if (rule.DomainRoutes is not { Enabled: true } settings || domains.Count == 0)
+        {
+            return;
+        }
+
+        var excluded = ExcludedFromDomainRoutes();
+        var added = new HashSet<IpPrefix>();
+        foreach (var domain in domains)
+        {
+            if (!_host.ResolvedDomains.TryGetValue(domain, out var addresses))
+            {
+                continue;
+            }
+
+            foreach (var address in addresses)
+            {
+                var host = IpPrefix.Host(address);
+                if (excluded.Contains(host.Network) || !settings.AllowedRanges.Any(r => r.Contains(host.Network)))
+                {
+                    _warnings.Add(Issue.Warning(IssueCode.DomainRouteExcluded, rule.Name, $"{domain}의 {host.Network}는 허용 대역 밖이거나 보호 주소라 경로를 만들지 않았습니다."));
+                    continue;
+                }
+
+                if (added.Count >= settings.MaxRoutes)
+                {
+                    _warnings.Add(Issue.Warning(IssueCode.DomainRouteLimit, rule.Name, $"도메인 경로가 상한 {settings.MaxRoutes}개를 넘어 나머지는 만들지 않았습니다."));
+                    return;
+                }
+
+                if (added.Add(host))
+                {
+                    AddRoutes(rule, [host], exit);
+                }
+            }
+        }
+    }
+
+    private HashSet<System.Net.IPAddress> ExcludedFromDomainRoutes()
+    {
+        var excluded = new HashSet<System.Net.IPAddress>(_host.Vpn.ServerAddresses);
+        foreach (var adapter in _host.Adapters)
+        {
+            excluded.UnionWith(adapter.DnsServers);
+        }
+
+        foreach (var network in _config.Networks)
+        {
+            excluded.UnionWith(network.Dns);
+        }
+
+        if (_primary is not null)
+        {
+            excluded.UnionWith(_primary.Adapter.Gateways);
+        }
+
+        return excluded;
     }
 
     private AdapterMatch? Connected(string networkId)
