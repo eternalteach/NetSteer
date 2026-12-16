@@ -43,6 +43,7 @@ internal sealed class PlanBuilder
             Desired = new DesiredState { Metrics = _metrics, Routes = _routes, Nrpt = _nrpt, Firewall = _firewall },
             Rules = _statuses,
             PrimaryNetworkId = primary,
+            PrimaryManagedByVpn = _host.Vpn.TunnelsEverything,
             Matches = _matches,
             Warnings = _warnings,
             Refusals = _refusals,
@@ -53,6 +54,11 @@ internal sealed class PlanBuilder
     {
         var primary = _config.Primary.Order.FirstOrDefault(id => Connected(id) is not null);
         _primary = primary is null ? null : Connected(primary);
+        if (_host.Vpn.TunnelsEverything)
+        {
+            return primary;   // 전체 터널 VPN이 기본 경로를 가져갔으므로 대표망 메트릭은 건드리지 않는다
+        }
+
         foreach (var match in _matches.Where(m => m.Adapter.Kind != AdapterKind.Vpn && !IsReadOnly(m.NetworkId)))
         {
             var metric = primary is not null && match.NetworkId == primary ? Planner.PrimaryMetric : OtherMetric(match.NetworkId);
@@ -129,6 +135,11 @@ internal sealed class PlanBuilder
     private void PlanDestinationRoute(Rule rule, RuleTargets targets)
     {
         var (exit, networkId, usingFallback) = ChooseExit(rule);
+        if (exit is not null && !IsReadOnly(networkId) && LeavesVpn(rule))
+        {
+            return;
+        }
+
         if (exit is not null)
         {
             AddNrpt(rule, targets.Domains, networkId!, exit.Adapter);
@@ -156,6 +167,29 @@ internal sealed class PlanBuilder
         }
 
         _statuses.Add(new RuleStatus(rule.Name, RuleState.NetworkDown, null, "사용할 네트워크가 없어 대표망으로 나갑니다."));
+    }
+
+    /// <summary>
+    /// VPN 밖으로 나가는 규칙을 막아야 하는지. "VPN 외 통신 차단"이면 불가, 전체 터널·항상 켜짐이면
+    /// 정책이 명시적으로 허용한 규칙만 남긴다(보안 설계 4번).
+    /// </summary>
+    private bool LeavesVpn(Rule rule)
+    {
+        if (_host.Vpn.Connected && _host.Vpn.BlocksOutside)
+        {
+            _warnings.Add(Issue.Warning(IssueCode.BlockedByVpnPolicy, rule.Name, "회사 VPN이 VPN 밖 통신을 막고 있어 이 규칙은 동작할 수 없습니다."));
+            _statuses.Add(new RuleStatus(rule.Name, RuleState.NotPossibleByPolicy, null, "회사 VPN 정책으로 불가합니다."));
+            return true;
+        }
+
+        if (_host.Vpn.TunnelsEverything && !rule.AllowOutsideVpn)
+        {
+            _warnings.Add(Issue.Warning(IssueCode.PausedForVpn, rule.Name, "전체 터널 VPN이 연결된 동안 VPN 밖으로 보내는 이 규칙을 멈췄습니다."));
+            _statuses.Add(new RuleStatus(rule.Name, RuleState.PausedForVpn, null, "VPN 연결 중 멈춤."));
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>1순위, 대체 네트워크 순서로 쓸 수 있는 출구를 찾는다. 사내 트래픽 출구는 강한 식별이 필요하다.</summary>
