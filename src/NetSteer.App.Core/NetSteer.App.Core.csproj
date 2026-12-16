@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>NetSteer.App.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="NetSteer.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\NetSteer.Core\NetSteer.Core.csproj" />
+    <ProjectReference Include="..\NetSteer.Contracts\NetSteer.Contracts.csproj" />
+    <ProjectReference Include="..\NetSteer.Platform\NetSteer.Platform.csproj" />
+    <ProjectReference Include="..\NetSteer.Service\NetSteer.Service.csproj" />
+  </ItemGroup>
+</Project>
