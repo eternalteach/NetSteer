@@ -107,12 +107,15 @@ public sealed class PipeTests : IDisposable
     public async Task Messages_cross_a_real_pipe_with_a_length_header()
     {
         var name = "netsteer-test-" + Guid.NewGuid().ToString("N")[..8];
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         await using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
-        await Task.WhenAll(server.WaitForConnectionAsync(), client.ConnectAsync());
+        await Task.WhenAll(server.WaitForConnectionAsync(timeout.Token), client.ConnectAsync(timeout.Token));
 
-        await PipeProtocol.WriteAsync(client, new PipeRequest(PipeRequestKind.RouteTest) { Address = IPAddress.Loopback.ToString() }, CancellationToken.None);
-        var received = await PipeProtocol.ReadAsync<PipeRequest>(server, CancellationToken.None);
+        // 쓰기와 읽기를 함께 돌린다. Windows 파이프는 버퍼가 작으면 상대가 읽을 때까지 쓰기가 끝나지 않는다.
+        var reading = PipeProtocol.ReadAsync<PipeRequest>(server, timeout.Token);
+        await PipeProtocol.WriteAsync(client, new PipeRequest(PipeRequestKind.RouteTest) { Address = IPAddress.Loopback.ToString() }, timeout.Token);
+        var received = await reading;
 
         Assert.Equal(PipeRequestKind.RouteTest, received!.Kind);
         Assert.Equal("127.0.0.1", received.Address);

@@ -160,31 +160,42 @@ public class WindowsPlatformTests
     {
         using var f = new EngineFixture();
         using var engine = f.CreateEngine();
-        var audit = new List<string>();
-        var dispatcher = new PipeDispatcher(engine, new Diagnostics(f.Platform.Services()), audit.Add);
-        using var stop = new CancellationTokenSource();
+        var audit = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var dispatcher = new PipeDispatcher(engine, new Diagnostics(f.Platform.Services()), audit.Enqueue);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var name = "NetSteer-CI-" + Guid.NewGuid().ToString("N");
-        var server = new PipeServer(dispatcher, audit.Add, name).RunAsync(stop.Token);
+        var server = new PipeServer(dispatcher, audit.Enqueue, name).RunAsync(stop.Token);
+        try
+        {
+            var status = await SendAsync(name, new PipeRequest(PipeRequestKind.Status), audit, stop.Token);
+            var apply = await SendAsync(name, new PipeRequest(PipeRequestKind.Apply), audit, stop.Token);
 
-        var status = await SendAsync(server, name, new PipeRequest(PipeRequestKind.Status), audit);
-        var apply = await SendAsync(server, name, new PipeRequest(PipeRequestKind.Apply), audit);
-        await stop.CancelAsync();
-        await server;
-
-        Assert.True(status.Ok, status.Error);
-        using var me = WindowsIdentity.GetCurrent();
-        Assert.Contains(audit, a => a.Contains(me.Name, StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator), apply.Ok);
+            Assert.True(status.Ok, status.Error + " | " + string.Join(" | ", audit));
+            using var me = WindowsIdentity.GetCurrent();
+            Assert.Contains(audit, a => a.Contains(me.Name, StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator), apply.Ok);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await server.WaitAsync(TimeSpan.FromSeconds(10));
+        }
     }
 
-    private static async Task<PipeResponse> SendAsync(Task server, string name, PipeRequest request, List<string> audit)
+    private static async Task<PipeResponse> SendAsync(string name, PipeRequest request, System.Collections.Concurrent.ConcurrentQueue<string> audit, CancellationToken cancellationToken)
     {
         using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
-        await client.ConnectAsync(5000);
-        await PipeProtocol.WriteAsync(client, request, CancellationToken.None);
-        var response = await PipeProtocol.ReadAsync<PipeResponse>(client, CancellationToken.None);
-        Assert.False(server.IsFaulted, server.Exception?.ToString());
-        return response ?? throw new InvalidDataException($"응답 없음(서버 {server.Status}): " + string.Join(" | ", audit) + " " + server.Exception);
+        await client.ConnectAsync(cancellationToken);
+        var reading = PipeProtocol.ReadAsync<PipeResponse>(client, cancellationToken);
+        await PipeProtocol.WriteAsync(client, request, cancellationToken);
+        var response = await reading;
+        if (response is null)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken); // 서버 기록이 큐에 들어올 시간
+            throw new InvalidDataException("응답 없음: " + string.Join(" | ", audit));
+        }
+
+        return response;
     }
 
     private static string DescribeNrptClasses()

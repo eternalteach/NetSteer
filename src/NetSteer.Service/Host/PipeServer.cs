@@ -18,6 +18,9 @@ internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error
     public const string OperatorsGroup = "NetSteer Operators";
     private const int MaxInstances = 4;
 
+    // 0이면 Windows는 상대가 읽을 때까지 쓰기를 붙잡는다. 한 메시지가 들어갈 만큼 잡는다.
+    internal const int BufferBytes = 64 * 1024;
+
     public Task RunAsync(CancellationToken cancellationToken) =>
         Task.WhenAll(Enumerable.Range(0, MaxInstances).Select(i => ServeAsync(first: i == 0, cancellationToken)));
 
@@ -59,8 +62,19 @@ internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error
             return;
         }
 
-        var caller = Identify(pipe);
-        var response = await dispatcher.HandleRawAsync(json, caller, cancellationToken).ConfigureAwait(false);
+        PipeResponse response;
+        try
+        {
+            var caller = Identify(pipe);
+            response = await dispatcher.HandleRawAsync(json, caller, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // 연결을 그냥 끊지 않고 실패 응답을 보낸다. 원인은 기록에 남긴다.
+            error($"파이프 요청 처리 실패: {ex}");
+            response = PipeResponse.Fail("서비스가 요청을 처리하지 못했습니다. 이벤트 로그를 확인하세요.");
+        }
+
         await PipeProtocol.WriteAsync(pipe, response, cancellationToken).ConfigureAwait(false);
         pipe.WaitForPipeDrain(); // 상대가 응답을 다 읽기 전에 닫으면 Windows가 남은 데이터를 버린다.
     }
@@ -99,6 +113,6 @@ internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
         security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
         var options = PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None);
-        return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, MaxInstances, PipeTransmissionMode.Byte, options, 0, 0, security);
+        return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, MaxInstances, PipeTransmissionMode.Byte, options, BufferBytes, BufferBytes, security);
     }
 }
