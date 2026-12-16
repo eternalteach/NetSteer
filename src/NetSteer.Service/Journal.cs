@@ -59,6 +59,11 @@ public sealed record JournalData
     /// <summary>NetSteer가 넣어 확정한 경로. Windows 경로에는 표식이 없어 이것으로 내 것을 안다.</summary>
     public IReadOnlyList<RouteItem> OwnedRoutes { get; init; } = [];
 
+    /// <summary>확인을 기다리는 적용이 확정되면 OwnedRoutes가 될 값.</summary>
+    public IReadOnlyList<RouteItem> PendingRoutes { get; init; } = [];
+
+    public IReadOnlyList<MetricItem> PendingMetrics { get; init; } = [];
+
     /// <summary>NetSteer가 고정해 확정한 메트릭.</summary>
     public IReadOnlyList<MetricItem> OwnedMetrics { get; init; } = [];
 

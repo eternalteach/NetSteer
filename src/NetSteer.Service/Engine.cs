@@ -61,13 +61,59 @@ public sealed class Engine : IDisposable
     /// <summary>마지막 주기 결과. 파이프의 상태 읽기가 쓴다.</summary>
     public CycleResult? LastResult { get; private set; }
 
-    public async Task<CycleResult> RunCycleAsync(CycleTrigger trigger, CancellationToken cancellationToken)
+    public Task<CycleResult> RunCycleAsync(CycleTrigger trigger, CancellationToken cancellationToken) =>
+        LockedAsync(async () => LastResult = await RunCycleCoreAsync(trigger, cancellationToken).ConfigureAwait(false), cancellationToken);
+
+    /// <summary>[유지]. 기다리는 적용의 id가 맞고 시간이 남았을 때만 확정한다.</summary>
+    public Task<bool> ConfirmAsync(Guid applyId, CancellationToken cancellationToken) =>
+        LockedAsync(() =>
+        {
+            var d = _journal.Data;
+            if (d.State != JournalState.AwaitingConfirm || d.ApplyId != applyId || _time.GetUtcNow() >= d.ConfirmDeadline)
+            {
+                return Task.FromResult(false);
+            }
+
+            Commit(d.PendingRoutes, d.PendingMetrics);
+            return Task.FromResult(true);
+        }, cancellationToken);
+
+    /// <summary>확인 시간이 지났으면 되돌린다. 서비스가 1초마다 부른다.</summary>
+    public Task<bool> ExpireConfirmAsync(CancellationToken cancellationToken) =>
+        LockedAsync(() =>
+        {
+            var d = _journal.Data;
+            if (d.State != JournalState.AwaitingConfirm || _time.GetUtcNow() < d.ConfirmDeadline)
+            {
+                return Task.FromResult(false);
+            }
+
+            LastResult = Rollback(LastResult?.Plan, d.ApplyId, "확인 시간이 지나 되돌림");
+            return Task.FromResult(true);
+        }, cancellationToken);
+
+    /// <summary>
+    /// 서비스 시작 때 한 번. 저널이 적용 중이거나 확인 대기로 남아 있으면(도중에 꺼짐) 스냅샷으로 되돌린다.
+    /// </summary>
+    public Task<bool> RecoverAsync(CancellationToken cancellationToken) =>
+        LockedAsync(() =>
+        {
+            var d = _journal.Data;
+            if (d.State is not (JournalState.Applying or JournalState.AwaitingConfirm))
+            {
+                return Task.FromResult(false);
+            }
+
+            LastResult = Rollback(null, d.ApplyId, "서비스가 적용 도중 멈췄던 것을 되돌림");
+            return Task.FromResult(true);
+        }, cancellationToken);
+
+    private async Task<T> LockedAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            LastResult = await RunCycleCoreAsync(trigger, cancellationToken).ConfigureAwait(false);
-            return LastResult;
+            return await action().ConfigureAwait(false);
         }
         finally
         {
@@ -80,6 +126,11 @@ public sealed class Engine : IDisposable
         if (_journal.Data.Paused)
         {
             return new CycleResult(CycleOutcome.Paused, null, null, "일시 중지 중");
+        }
+
+        if (_journal.State == JournalState.AwaitingConfirm)
+        {
+            return new CycleResult(CycleOutcome.AwaitingConfirm, LastResult?.Plan, _journal.Data.ApplyId, "[유지]를 기다리는 중");
         }
 
         var config = _config();
@@ -120,7 +171,20 @@ public sealed class Engine : IDisposable
             return Rollback(plan, applyId, $"점검 실패: {failedProbe}에 연결할 수 없음");
         }
 
-        Commit(plan.Desired);
+        if (trigger == CycleTrigger.User)
+        {
+            var deadline = _time.GetUtcNow().AddSeconds(config.Options.ConfirmSeconds);
+            _journal.Update(d => d with
+            {
+                State = JournalState.AwaitingConfirm,
+                ConfirmDeadline = deadline,
+                PendingRoutes = plan.Desired.Routes,
+                PendingMetrics = plan.Desired.Metrics,
+            });
+            return new CycleResult(CycleOutcome.AwaitingConfirm, plan, applyId, null) { Warnings = plan.Warnings };
+        }
+
+        Commit(plan.Desired.Routes, plan.Desired.Metrics);
         return new CycleResult(CycleOutcome.Committed, plan, applyId, null) { Warnings = plan.Warnings };
     }
 
@@ -164,23 +228,33 @@ public sealed class Engine : IDisposable
         return null;
     }
 
-    private void Commit(DesiredState desired) =>
+    private void Commit(IReadOnlyList<RouteItem> routes, IReadOnlyList<MetricItem> metrics) =>
         _journal.Update(d => d with
         {
             State = JournalState.Committed,
             Undo = [],
             ConfirmDeadline = null,
-            OwnedRoutes = desired.Routes,
-            OwnedMetrics = desired.Metrics,
+            OwnedRoutes = routes,
+            OwnedMetrics = metrics,
+            PendingRoutes = [],
+            PendingMetrics = [],
             LastReason = null,
         });
 
-    private CycleResult Rollback(Plan plan, Guid applyId, string reason)
+    private CycleResult Rollback(Plan? plan, Guid? applyId, string reason)
     {
         var errors = UndoAll();
         var full = errors.Count == 0 ? reason : $"{reason} (되돌리기 중 오류: {string.Join(" / ", errors)})";
-        _journal.Update(d => d with { State = JournalState.RolledBack, Undo = [], ConfirmDeadline = null, LastReason = full });
-        return new CycleResult(CycleOutcome.RolledBack, plan, applyId, full) { Warnings = plan.Warnings };
+        _journal.Update(d => d with
+        {
+            State = JournalState.RolledBack,
+            Undo = [],
+            ConfirmDeadline = null,
+            PendingRoutes = [],
+            PendingMetrics = [],
+            LastReason = full,
+        });
+        return new CycleResult(CycleOutcome.RolledBack, plan, applyId, full) { Warnings = plan?.Warnings ?? [] };
     }
 
     /// <summary>쌓인 되돌리기를 거꾸로 실행한다. 하나가 실패해도 나머지는 계속하고, 실패는 모아서 알린다.</summary>
