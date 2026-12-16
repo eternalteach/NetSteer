@@ -71,7 +71,7 @@ public class WindowsPlatformTests
         var adapter = UpIpv4Adapter(platform.Host.ReadHost());
         var route = new RouteItem(CiPrefix, adapter.Id, null, 250, "CI");
         using var notifier = new WindowsChangeNotifier();
-        var raised = new TaskCompletionSource();
+        var raised = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         notifier.Changed += (_, _) => raised.TrySetResult();
         try
         {

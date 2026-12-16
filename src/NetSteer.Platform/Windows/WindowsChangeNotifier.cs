@@ -38,7 +38,11 @@ public sealed class WindowsChangeNotifier : IChangeNotifier, IDisposable
 
     private void OnAvailability(object? sender, NetworkAvailabilityEventArgs e) => Raise();
 
-    private void Raise() => Changed?.Invoke(this, EventArgs.Empty);
+    /// <summary>
+    /// 알림 콜백 스레드에서 바로 처리하지 않고 넘긴다. 처리 중에 Dispose(CancelMibChangeNotify2)가 불리면
+    /// 진행 중인 콜백을 기다리다 서로 멈추기 때문이다.
+    /// </summary>
+    private void Raise() => ThreadPool.QueueUserWorkItem(_ => Changed?.Invoke(this, EventArgs.Empty));
 }
 
 /// <summary>IPv4 DHCP 주소 갱신(IpRenewAddress). DHCP를 쓰지 않는 어댑터는 건너뛴다.</summary>
