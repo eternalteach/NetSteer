@@ -28,7 +28,14 @@ internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error
     {
         if (!first)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false); // 첫 인스턴스가 먼저 만들어지게
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false); // 첫 인스턴스가 먼저 만들어지게
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return; // 시작하자마자 멈추라는 요청: 정상 종료
+            }
         }
 
         var creatorFirst = first;
