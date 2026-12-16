@@ -266,3 +266,150 @@ Windows CI(실제 API, `windows-latest`에서만 실행)
 
 - 서비스를 SYSTEM으로 설치해 돌리는 것, 실제 망 변경 알림, 회사 VPN과의 공존, 실제 사용자 계정으로 파이프 권한 확인, 이벤트 로그 기록은 실제 Windows PC에서 확인해야 한다.
 - `CreateIpForwardEntry2`로 넣은 경로가 재부팅 뒤 남지 않는지(설계의 "활성 저장소에만")는 Windows에서 재부팅해 확인해야 한다. 남는다면 경로를 넣을 때 저장소를 지정하는 다른 호출로 바꾼다.
+
+## 3단계(설정 프로그램과 서명 도구) 계획 문서
+
+### 1. 기능 개요
+
+일반 권한으로 도는 설정 프로그램(WPF 7개 화면과 트레이)과 관리자 PC에서 정책·원격 명령에 서명하는 명령줄 도구를 만든다. 설정 프로그램은 모든 변경을 파이프로 서비스에 맡기고, "미리보기 후 적용"과 30초 확인 창을 거친다. 서비스 없이 관리자로 실행해 한 번만 적용하는 수동 적용 모드와, 같은 화면으로 정책 본문을 고쳐 TPM 키로 서명하는 정책 편집 모드도 넣는다.
+
+화면 뒤의 판단(입력 검사, 충돌 경고, 확인 창 시간 세기, 트레이 알림을 띄울지, 정책 버전 올리기)은 `NetSteer.App.Core`(net10.0)에 두어 Linux에서 테스트한다. `NetSteer.App`(net10.0-windows, WPF)은 화면과 연결만 맡는다. WPF 프로젝트는 Linux에서도 빌드되므로(XAML 컴파일 포함) CI 두 작업 모두에서 빌드하고, 화면 실행만 Windows에서 확인한다.
+
+서비스 쪽에는 화면이 필요로 하는 파이프 요청(저장 후 적용, 설정 이력, 대표망 임시 전환, 실제 경로 조회)과 대표망 장애 감시를 더한다.
+
+### 2. 인터페이스 설계
+
+`NetSteer.Service` (더하는 것)
+
+```csharp
+// 파이프 요청 추가
+PreviewSettings      // 저장 전 설정으로 미리보기. 누구나. 아무것도 쓰지 않음
+ApplySettings        // 설정 저장 + 적용(확인 창). 권한 필요. 확인 시간이 지나거나 점검 실패면 설정 파일도 이전 것으로 되돌림(열린 질문 1)
+ListHistory          // 저장한 설정 이력(최근 20개: 시각, 사용자, 요약). 누구나
+ReadHistory          // 이력 하나의 설정 본문. 화면이 이것을 미리보기 → ApplySettings 하면 "이 시점으로 되돌리기"
+SwitchPrimary        // 대표망을 순서상 다음으로 임시 전환. 권한 필요(열린 질문 2)
+ClearPrimaryOverride // 원래 순서로. 권한 필요
+
+public sealed record PipeRequest(PipeRequestKind Kind)
+{
+    public NetSteerConfig? Settings { get; init; }   // PreviewSettings, ApplySettings
+    public LocalLayer? Local { get; init; }          // 관리 모드에서는 로컬 층만 저장 가능(allowLocalRules일 때)
+    public string? HistoryId { get; init; }
+}
+public sealed record PipeStatus(...)                  // 더하는 칸: PrimaryOverride, PrimaryHealth(연속 실패 수, 장애 여부), Adapters(현황 카드용), Policy(그룹, 버전, 받은 시각, 결과)
+public sealed record RouteTestResult(string? NetworkId, string? Rule, Guid? AdapterId)
+{
+    public BestRoute? Actual { get; init; }           // Windows가 고른 실제 경로: 출구 어댑터, 다음 홉, 최종 메트릭(GetBestRoute2)
+    public IReadOnlyList<IPAddress> Resolved { get; init; } = [];   // 도메인 입력이면 풀이 결과
+    public bool? Connected { get; init; }             // [연결 테스트]를 누른 경우 TCP 연결 결과
+}
+public sealed class SettingsStore                     // config.json / local.json 저장, 이력 폴더 history\, 임시 파일 쓰고 바꿔 끼움
+public sealed class PrimaryHealth(IProbe probe, TimeProvider time)   // 30초마다 대표망 확인 주소, failures회 연속 실패면 장애
+```
+
+`NetSteer.Platform` (더하는 것)
+
+```csharp
+public interface IBestRoute { BestRoute? Find(IPAddress destination); }   // GetBestRoute2
+public interface ISigningKeyStore                                          // Windows: CNG "Microsoft Platform Crypto Provider"(TPM), 사용자 범위, 내보내기 불가
+{
+    SigningKeyInfo Create(string name);       // 이미 있으면 거부
+    SigningKeyInfo? Find(string name);        // KeyId(SPKI SHA-256), 공개 키 SPKI
+    byte[] Sign(string name, byte[] data);    // ES256, r||s 64바이트
+}
+```
+
+`NetSteer.Contracts` (더하는 것)
+
+```csharp
+public static class EnvelopeSigner          // 본문 → 봉투. 서명은 ISigningKeyStore 또는 테스트용 ECDsa
+{
+    SignedEnvelope SignPolicy(PolicyDocument policy, Func<byte[], byte[]> sign, string keyId);
+    SignedEnvelope SignCommand(RemoteCommand command, Func<byte[], byte[]> sign, string keyId);
+}
+public static class PolicyComparer { IReadOnlyList<string> Describe(PolicyDocument? previous, PolicyDocument next); }  // 서명 전에 보여줄 변경 요약
+```
+
+`NetSteer.App.Core` (net10.0, 화면 뒤 판단)
+
+```csharp
+public interface INetSteerClient            // 파이프 클라이언트(NamedPipeClientStream). 테스트는 가짜
+public sealed class DashboardViewModel      // 어댑터 카드, 대표망, 규칙별 상태, 정책 그룹·버전
+public sealed class NetworksViewModel       // 목록, 편집, "지금 붙어 있는 어댑터로 만들기", 일치 여부
+public sealed class RulesViewModel          // 대역/도메인/앱 탭, CIDR 검사, 겹치는 대역·앱과 대역 충돌 경고, 자물쇠(정책 항목)
+public sealed class PrimaryViewModel        // 순서 바꾸기, 확인 주소, 실패 횟수
+public sealed class RouteTestViewModel
+public sealed class PreviewViewModel        // 변경 목록(원격 접속에 걸리는 변경 빨간색), 적용·취소, 이력과 이 시점으로 되돌리기, 기본값 복원
+public sealed class DiagnosticsViewModel
+public sealed class ConfirmCountdown(TimeProvider time)   // 30초 확인 창: 남은 시간, [유지], 시간이 지나면 닫힘
+public sealed class TrayState               // 3초마다 상태를 읽고, 바뀐 것만 알림(대표망 장애, 자동 복원, 새 경고)
+public sealed class PolicyEditSession       // 정책 본문 열기(봉투면 payload를 풀어 읽음), 고치기, 버전 +1, 이전 서명본과 차이 요약
+public sealed class ManualApplyHost         // 수동 적용 모드: 같은 Engine을 프로세스 안에서 한 번 돌림, 앱 규칙 제외(열린 질문 3)
+```
+
+`NetSteer.App` (net10.0-windows, WPF): 화면 7개, 트레이(알림 영역 아이콘), 확인 창, 정책 편집 창. 바인딩만 하고 판단은 App.Core에 맡긴다.
+
+`NetSteer.PolicyTool` (`netsteer-policy`)
+
+```
+netsteer-policy keygen  --name <키 이름>                         TPM 안에 키를 만들고 공개 키(.pub)와 keyId를 내보냄
+netsteer-policy sign    --key <이름> --in <정책 본문.json> [--previous <이전 서명본>] --out <파일>
+                        변경 요약을 보여주고 y를 받아야 서명(--yes로 생략)
+netsteer-policy sign-command --key <이름> --kind reapply|diagnose|reset --group <그룹> [--device <id>...] [--minutes 10]
+netsteer-policy verify  --in <서명본> --pub <키.pub>... [--group <그룹>]
+```
+
+TPM이 없거나 Platform Crypto Provider를 쓸 수 없으면 서명을 거부하고 이유를 알린다. 소프트웨어 키로 대신하는 옵션은 두지 않는다(설계의 "키를 밖으로 꺼낼 수 없다").
+
+### 3. 테스트 범위
+
+서비스 추가분(가짜 Platform, Linux)
+
+- [MUST] 저장 전 설정으로 미리보기하면 차이와 거부 이유가 나오고, 파일과 Platform에는 아무것도 쓰지 않는다
+- [MUST] ApplySettings 후 [유지]가 오면 새 설정이 config.json과 이력에 남고, 시간이 지나거나 점검이 실패하면 config.json이 이전 내용으로 돌아간다
+- [MUST] 잘못된 설정(검증 오류, 금지 규칙)은 저장하지 않고 이유를 돌려준다
+- [MUST] 관리 모드에서는 로컬 층만 저장되고, `allowLocalRules=false`이거나 정책 규칙을 고치려 하면 거부한다
+- [MUST] 이력은 최근 20개까지 남고, 이력 하나를 읽어 그대로 적용할 수 있다
+- [MUST] 대표망 확인이 `failures`회 연속 실패하면 상태에 장애로 나오고, 한 번 성공하면 풀린다. NetSteer는 스스로 대표망을 바꾸지 않는다
+- [MUST] SwitchPrimary는 순서상 다음 연결된 망을 대표망으로 계획하고, ClearPrimaryOverride 전까지 유지한다. 권한 없는 호출자는 거부한다
+- [MUST] 경로 테스트가 실제 경로(가짜 IBestRoute), 도메인 풀이, 연결 결과를 함께 돌려준다
+
+화면 뒤 판단(App.Core, 가짜 클라이언트)
+
+- [MUST] 규칙 화면이 호스트 비트가 켜진 CIDR을 거부하고, 겹치는 대역과 앱·대역 충돌을 경고한다
+- [MUST] 정책에서 온 규칙과 네트워크는 고칠 수 없고 자물쇠로 표시된다
+- [MUST] "지금 붙어 있는 어댑터로 만들기"가 대역, 게이트웨이, SSID를 채우고, Wi-Fi 이름만 있는 망은 약한 식별로 표시한다
+- [MUST] 미리보기에서 원격 접속에 걸리는 변경을 따로 표시한다
+- [MUST] 확인 창은 서비스가 준 마감 시각까지 남은 시간을 세고, [유지]를 누르면 Keep을 보내며, 마감이 지나면 닫히고 복원됐다고 알린다
+- [MUST] 트레이는 상태가 바뀐 때만 알린다(같은 경고를 3초마다 다시 띄우지 않음). 대표망 장애 알림에 [다음 순위로 전환]이 있다
+- [MUST] 서비스가 없거나 파이프 연결이 안 되면 화면이 멈추지 않고 "서비스에 연결할 수 없음"을 보여준다
+- [MUST] 정책 편집에서 저장하면 버전이 이전 서명본보다 1 높고, 그룹과 잠금이 본문에 들어간다
+- [MUST] 수동 적용 모드는 앱 규칙을 빼고 적용하며 확인 창을 거친다. 서비스가 돌고 있으면 시작하지 않는다
+
+서명 도구(Linux, 테스트용 키)
+
+- [MUST] sign으로 만든 봉투를 verify와 1단계 SignatureVerifier가 통과시킨다
+- [MUST] sign은 이전 서명본보다 버전이 높지 않으면 거부하고, 변경 요약을 보여준 뒤 확인을 받는다
+- [MUST] sign-command가 만든 명령은 만료 시각(기본 10분)이 있고, 정책 서명으로 바꿔 쓸 수 없다(`type`이 다름)
+- [MUST] verify는 틀린 키, 바뀐 payload, 다른 그룹을 거부한다
+
+Windows CI(`windows-latest`)
+
+- [MUST] App, PolicyTool을 포함한 전체 빌드
+- [MUST] 실제 파이프로 ApplySettings → Keep이 오가고, 시험용 설정 폴더에 저장된다
+- [OPTIONAL] 각 화면(XAML)을 STA 스레드에서 열어 바인딩 오류 없이 뜨는지 확인
+- [OPTIONAL] TPM이 있으면 키를 만들어 서명하고 지운다. 없으면 건너뛰고 이유를 남긴다
+
+### 4. 열린 질문
+
+1. **확인 창 복원 때 설정 파일도 되돌림(설계 보완)**: 설계는 확인 시간이 지나면 "스냅샷으로 되돌린다"고 정하지만 설정 파일은 말하지 않는다. 파일을 새 설정으로 둔 채 망만 되돌리면 다음 자동 재적용(망 변경, 15분 주기)이 같은 설정을 다시 적용해 버린다. 그래서 [유지]를 받기 전까지 새 설정을 확정하지 않고, 복원하면 설정 파일도 이전 것으로 돌리는 것을 추천한다.
+2. **[다음 순위로 전환]은 임시 전환(설계 보완)**: 저장된 대표망 순서는 그대로 두고, 사용자가 [원래 순서로]를 누를 때까지 다음 순위 망을 대표망으로 쓴다. 원래 대표망이 살아나도 스스로 돌아가지 않는다(설계의 "NetSteer는 대표망을 스스로 바꾸지 않는다"). 서비스가 다시 시작되면 임시 전환은 풀린다.
+3. **수동 적용 모드와 서비스(설계 보완)**: 수동 적용 모드는 NetSteer 서비스가 돌고 있으면 시작하지 않는다. 둘이 같은 경로와 메트릭을 두고 다투는 것을 막기 위해서다. 수동 적용의 저널은 `C:\ProgramData\NetSteer\manual\`에 따로 둔다.
+
+그 밖에 정한 값: 설정 이력 20개, 트레이 상태 읽기 3초, 대표망 확인 30초 간격. 프로젝트는 설계의 `NetSteer.App`을 `App.Core`(판단)와 `App`(화면)으로 나눈다.
+
+### 5. 이 환경에서 확인할 수 없는 것
+
+- 화면을 실제로 띄워 보는 것(배치, 글꼴, 고해상도 화면, 트레이 알림)과 일반 사용자 계정에서의 동작은 Windows PC에서 확인해야 한다.
+- TPM 키 만들기와 서명은 TPM이 있는 PC에서만 확인된다. GitHub의 Windows 실행기에 TPM이 없으면 CI에서도 확인하지 못한다. TPM 키에 PIN을 걸지 여부와 그 화면도 실제 PC에서 본다.
+- 수동 적용 모드는 관리자 권한과 실제 망 변경이 필요해 Windows PC에서 확인해야 한다.
