@@ -134,17 +134,30 @@ public sealed class Engine : IDisposable
         }
 
         var config = _config();
-        var host = _platform.Host.ReadHost();
+        var warnings = new List<Issue>();
+        var host = await ResolveDomainsAsync(config, _platform.Host.ReadHost(), warnings, cancellationToken).ConfigureAwait(false);
         var plan = Planner.Compute(config, host, _protected);
         if (!plan.CanApply)
         {
             return new CycleResult(CycleOutcome.Refused, plan, null, string.Join(" / ", plan.Refusals.Select(r => r.Message)))
             {
-                Warnings = plan.Warnings,
+                Warnings = [.. plan.Warnings, .. warnings],
             };
         }
 
-        var changes = Differ.Diff(plan.Desired, CurrentOwned());
+        plan = ApplyNrptLock(plan, warnings);
+        var table = _platform.Routes.List();
+        var stopped = TrackRouteRemovals(table, warnings);
+        plan = plan with { Desired = plan.Desired with { Routes = [.. plan.Desired.Routes.Where(r => !stopped.Contains(r.Rule))] } };
+
+        var current = CurrentOwned(table);
+        var changes = Differ.Diff(plan.Desired, current);
+        if (trigger == CycleTrigger.Automatic)
+        {
+            changes = SkipRemoteSessionRoutes(changes, warnings);
+        }
+
+        plan = plan with { Warnings = [.. plan.Warnings, .. warnings] };
         if (changes.IsEmpty)
         {
             return new CycleResult(CycleOutcome.NoChange, plan, null, null) { Warnings = plan.Warnings };
@@ -160,7 +173,7 @@ public sealed class Engine : IDisposable
                 _journal.Update(d => d with { Undo = [.. d.Undo, .. undo] });
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
+        catch (Exception ex) when (IsPlatformFailure(ex))
         {
             return Rollback(plan, applyId, $"적용 실패: {ex.Message}");
         }
@@ -171,6 +184,7 @@ public sealed class Engine : IDisposable
             return Rollback(plan, applyId, $"점검 실패: {failedProbe}에 연결할 수 없음");
         }
 
+        var routes = RoutesAfter(current.Routes, changes);
         if (trigger == CycleTrigger.User)
         {
             var deadline = _time.GetUtcNow().AddSeconds(config.Options.ConfirmSeconds);
@@ -178,20 +192,230 @@ public sealed class Engine : IDisposable
             {
                 State = JournalState.AwaitingConfirm,
                 ConfirmDeadline = deadline,
-                PendingRoutes = plan.Desired.Routes,
+                PendingRoutes = routes,
                 PendingMetrics = plan.Desired.Metrics,
             });
             return new CycleResult(CycleOutcome.AwaitingConfirm, plan, applyId, null) { Warnings = plan.Warnings };
         }
 
-        Commit(plan.Desired.Routes, plan.Desired.Metrics);
+        Commit(routes, plan.Desired.Metrics);
         return new CycleResult(CycleOutcome.Committed, plan, applyId, null) { Warnings = plan.Warnings };
     }
 
-    /// <summary>NetSteer가 만들어 지금도 남아 있는 항목. Differ의 "지금 상태"다.</summary>
-    private DesiredState CurrentOwned()
+    /// <summary>[기본값으로 복원]. NetSteer가 만든 것만 지우고, VPN이 아닌 어댑터를 자동 메트릭으로 돌린 뒤 DHCP를 갱신한다.</summary>
+    public Task<IReadOnlyList<string>> ResetToDefaultsAsync(CancellationToken cancellationToken) =>
+        LockedAsync(() => Task.FromResult<IReadOnlyList<string>>(ResetCore(paused: _journal.Data.Paused)), cancellationToken);
+
+    /// <summary>[일시 중지]. 기본값 복원과 같은 상태로 두고 감시를 멈춘다.</summary>
+    public Task<IReadOnlyList<string>> PauseAsync(CancellationToken cancellationToken) =>
+        LockedAsync(() => Task.FromResult<IReadOnlyList<string>>(ResetCore(paused: true)), cancellationToken);
+
+    public Task<CycleResult> ResumeAsync(CancellationToken cancellationToken) =>
+        LockedAsync(async () =>
+        {
+            _journal.Update(d => d with { Paused = false });
+            return LastResult = await RunCycleCoreAsync(CycleTrigger.Automatic, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    /// <summary>[되돌리기]. 확인을 기다리는 적용이 있으면 바로 되돌린다.</summary>
+    public Task<bool> RevertAsync(CancellationToken cancellationToken) =>
+        LockedAsync(() =>
+        {
+            if (_journal.State != JournalState.AwaitingConfirm)
+            {
+                return Task.FromResult(false);
+            }
+
+            LastResult = Rollback(LastResult?.Plan, _journal.Data.ApplyId, "사용자가 되돌림");
+            return Task.FromResult(true);
+        }, cancellationToken);
+
+    private List<string> ResetCore(bool paused)
     {
+        var errors = new List<string>();
+        void Try(string what, Action action)
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex) when (IsPlatformFailure(ex))
+            {
+                errors.Add($"{what}: {ex.Message}");
+            }
+        }
+
+        if (_journal.State == JournalState.AwaitingConfirm)
+        {
+            errors.AddRange(UndoAll());
+        }
+
         var table = _platform.Routes.List().Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var route in _journal.Data.OwnedRoutes.Where(r => table.Contains(r.Key)))
+        {
+            Try($"경로 {route.Destination}", () => _platform.Routes.Remove(route));
+        }
+
+        foreach (var nrpt in _platform.Nrpt.ListOwned())
+        {
+            Try($"NRPT {nrpt.Namespace}", () => _platform.Nrpt.Remove(nrpt.Namespace));
+        }
+
+        foreach (var fw in _platform.Firewall.ListOwned())
+        {
+            Try($"방화벽 {fw.Name}", () => _platform.Firewall.Remove(fw.Name));
+        }
+
+        var host = _platform.Host.ReadHost();
+        foreach (var adapter in host.Adapters.Where(a => a.Kind != AdapterKind.Vpn))
+        {
+            var families = _journal.Data.OwnedMetrics.Where(m => m.AdapterId == adapter.Id).Select(m => m.Family)
+                .Concat(new[] { System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.AddressFamily.InterNetworkV6 }.Where(adapter.HasAddress))
+                .Distinct();
+            foreach (var family in families)
+            {
+                Try($"메트릭 {adapter.Description} {family}", () => _platform.Metrics.RestoreAutomatic(adapter.Id, family));
+            }
+
+            if (adapter.IsUp)
+            {
+                Try($"DHCP {adapter.Description}", () => _platform.Dhcp.Renew(adapter.Id));
+            }
+        }
+
+        var reason = errors.Count == 0 ? null : $"기본값 복원 중 오류: {string.Join(" / ", errors)}";
+        _journal.Update(_ => new JournalData { State = JournalState.Idle, Paused = paused, LastReason = reason });
+        return errors;
+    }
+
+    private async Task<HostSnapshot> ResolveDomainsAsync(NetSteerConfig config, HostSnapshot host, List<Issue> warnings, CancellationToken cancellationToken)
+    {
+        var resolved = new Dictionary<string, IReadOnlyList<System.Net.IPAddress>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in config.Rules.Where(r => r.Enabled && r.DomainRoutes?.Enabled == true))
+        {
+            foreach (var domain in RuleTargets.Of(rule).Domains.Where(d => d != "." && !resolved.ContainsKey(d)))
+            {
+                try
+                {
+                    resolved[domain] = await _platform.Resolver.ResolveAsync(domain, cancellationToken).ConfigureAwait(false);
+                }
+                catch (System.Net.Sockets.SocketException ex)
+                {
+                    warnings.Add(Issue.Warning(IssueCode.ResolveFailed, rule.Name, $"{domain} 이름 풀이 실패({ex.SocketErrorCode}). 경로 없이 NRPT만 적용합니다."));
+                }
+            }
+        }
+
+        return host with { ResolvedDomains = resolved };
+    }
+
+    private Plan ApplyNrptLock(Plan plan, List<Issue> warnings)
+    {
+        if (plan.Desired.Nrpt.Count == 0 || !_platform.Nrpt.GroupPolicyNrptPresent())
+        {
+            return plan;
+        }
+
+        var rules = plan.Desired.Nrpt.Select(n => n.Rule).ToHashSet(StringComparer.Ordinal);
+        foreach (var rule in rules)
+        {
+            warnings.Add(Issue.Warning(IssueCode.NrptLocked, rule, "그룹 정책 NRPT가 있어 Windows가 로컬 NRPT를 쓰지 않습니다. 도메인 규칙은 회사 정책으로 불가입니다."));
+        }
+
+        return plan with
+        {
+            Desired = plan.Desired with { Nrpt = [] },
+            Rules = [.. plan.Rules.Select(r => rules.Contains(r.Rule) ? r with { State = RuleState.NotPossibleByPolicy, Reason = "그룹 정책 NRPT" } : r)],
+        };
+    }
+
+    /// <summary>
+    /// 확정한 경로가 남에 의해 지워졌는지 센다. 연속 3회면 그 규칙을 멈춘다(설계 "VPN 클라이언트의 경로 복구").
+    /// </summary>
+    private HashSet<string> TrackRouteRemovals(IReadOnlyList<RouteItem> table, List<Issue> warnings)
+    {
+        var present = table.Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
+        var d = _journal.Data;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var stopped = d.StoppedRules.ToHashSet(StringComparer.Ordinal);
+        foreach (var route in d.OwnedRoutes.Where(r => !present.Contains(r.Key)))
+        {
+            var count = d.RouteRemovals.GetValueOrDefault(route.Key) + 1;
+            counts[route.Key] = count;
+            if (count >= 3)
+            {
+                stopped.Add(route.Rule);
+            }
+        }
+
+        foreach (var rule in stopped)
+        {
+            warnings.Add(Issue.Warning(IssueCode.RouteFight, rule, "다른 프로그램이 이 규칙의 경로를 3회 연속 지워 규칙을 멈췄습니다."));
+        }
+
+        _journal.Update(x => x with
+        {
+            RouteRemovals = counts,
+            StoppedRules = [.. stopped],
+            OwnedRoutes = [.. x.OwnedRoutes.Where(r => !stopped.Contains(r.Rule))],
+        });
+        return stopped;
+    }
+
+    private ChangeSet SkipRemoteSessionRoutes(ChangeSet changes, List<Issue> warnings)
+    {
+        var peers = _platform.RemoteSessions.ActiveRemotePeers();
+        if (peers.Count == 0)
+        {
+            return changes;
+        }
+
+        var kept = new List<Change>();
+        foreach (var change in changes.Changes)
+        {
+            if (change.Item is RouteItem route && peers.Any(p => route.Destination.Contains(p)))
+            {
+                warnings.Add(Issue.Warning(IssueCode.RemoteSessionProtected, route.Rule, $"지금 원격 접속이 {route.Destination} 경로를 쓰고 있어 자동 적용에서 건너뛰었습니다. 직접 적용하면 확인 창과 함께 바꿉니다."));
+                continue;
+            }
+
+            kept.Add(change);
+        }
+
+        return new ChangeSet(kept);
+    }
+
+    private static List<RouteItem> RoutesAfter(IReadOnlyList<RouteItem> current, ChangeSet changes)
+    {
+        var routes = current.ToDictionary(r => r.Key, StringComparer.Ordinal);
+        foreach (var change in changes.Changes)
+        {
+            if (change.Item is not RouteItem route)
+            {
+                continue;
+            }
+
+            if (change.Kind == ChangeKind.Remove)
+            {
+                routes.Remove(route.Key);
+            }
+            else
+            {
+                routes[route.Key] = route;
+            }
+        }
+
+        return [.. routes.Values];
+    }
+
+    private static bool IsPlatformFailure(Exception ex) =>
+        ex is InvalidOperationException or IOException or UnauthorizedAccessException
+            or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException;
+
+    /// <summary>NetSteer가 만들어 지금도 남아 있는 항목. Differ의 "지금 상태"다.</summary>
+    private DesiredState CurrentOwned(IReadOnlyList<RouteItem> routeTable)
+    {
+        var table = routeTable.Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
         var owned = _journal.Data;
         return new DesiredState
         {
@@ -267,7 +491,7 @@ public sealed class Engine : IDisposable
             {
                 _applier.Undo(step);
             }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
+            catch (Exception ex) when (IsPlatformFailure(ex))
             {
                 errors.Add($"{step.Kind}: {ex.Message}");
             }
