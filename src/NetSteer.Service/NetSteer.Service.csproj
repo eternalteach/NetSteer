@@ -1,9 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>NetSteer.Service</RootNamespace>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>NetSteer.Service</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="NetSteer.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\NetSteer.Core\NetSteer.Core.csproj" />

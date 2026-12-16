@@ -1,0 +1,101 @@
+using System.IO.Pipes;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using NetSteer.Core.Configuration;
+using NetSteer.Service.Pipe;
+
+namespace NetSteer.Service.Host;
+
+/// <summary>
+/// 이름 있는 파이프 \\.\pipe\NetSteer. 서비스가 먼저 만들어(FirstPipeInstance) 가로채기를 막고,
+/// 호출자는 파이프 토큰으로 직접 확인한다. 상승된 관리자 토큰 또는 "NetSteer Operators" 로컬 그룹만 바꿀 수 있다.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error, string pipeName = PipeServer.PipeName)
+{
+    public const string PipeName = "NetSteer";
+    public const string OperatorsGroup = "NetSteer Operators";
+    private const int MaxInstances = 4;
+
+    public Task RunAsync(CancellationToken cancellationToken) =>
+        Task.WhenAll(Enumerable.Range(0, MaxInstances).Select(i => ServeAsync(first: i == 0, cancellationToken)));
+
+    private async Task ServeAsync(bool first, CancellationToken cancellationToken)
+    {
+        if (!first)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false); // 첫 인스턴스가 먼저 만들어지게
+        }
+
+        var creatorFirst = first;
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var pipe = Create(pipeName, creatorFirst);
+                creatorFirst = false;
+                await pipe.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
+                await HandleAsync(pipe, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                error($"파이프 처리 실패: {ex.Message}");
+            }
+        }
+    }
+
+    private async Task HandleAsync(NamedPipeServerStream pipe, CancellationToken cancellationToken)
+    {
+        var json = await PipeProtocol.ReadRawAsync(pipe, cancellationToken).ConfigureAwait(false);
+        if (json is null)
+        {
+            return;
+        }
+
+        var caller = Identify(pipe);
+        var response = await dispatcher.HandleRawAsync(json, caller, cancellationToken).ConfigureAwait(false);
+        await PipeProtocol.WriteAsync(pipe, response, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static CallerIdentity Identify(NamedPipeServerStream pipe)
+    {
+        CallerIdentity? caller = null;
+        pipe.RunAsClient(() =>
+        {
+            using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+            var principal = new WindowsPrincipal(identity);
+            caller = new CallerIdentity(
+                identity.Name,
+                IsElevatedAdmin: principal.IsInRole(WindowsBuiltInRole.Administrator),
+                IsOperator: OperatorsSid() is { } sid && principal.IsInRole(sid));
+        });
+        return caller ?? throw new UnauthorizedAccessException("파이프 호출자를 확인하지 못함");
+    }
+
+    private static SecurityIdentifier? OperatorsSid()
+    {
+        try
+        {
+            return (SecurityIdentifier)new NTAccount(OperatorsGroup).Translate(typeof(SecurityIdentifier));
+        }
+        catch (IdentityNotMappedException)
+        {
+            return null; // 운영자 그룹이 아직 없음(설치 단계에서 만든다).
+        }
+    }
+
+    private static NamedPipeServerStream Create(string name, bool first)
+    {
+        var security = new PipeSecurity();
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        var options = PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None);
+        return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, MaxInstances, PipeTransmissionMode.Byte, options, 0, 0, security);
+    }
+}

@@ -1,3 +1,4 @@
+using NetSteer.Core.Planning;
 using System.IO.Pipes;
 using System.Net;
 using NetSteer.Service;
@@ -54,10 +55,27 @@ public sealed class PipeTests : IDisposable
     }
 
     [Fact]
+    public async Task Plain_user_can_read_the_effective_settings_with_locked_rules()
+    {
+        using var engine = _f.CreateEngine();
+        var effective = new EffectiveSettings(_f.Config, ProtectedList.Defaults, new HashSet<string> { "실험실" }, PauseAllowed: false, []);
+        var dispatcher = new PipeDispatcher(engine, new Diagnostics(_f.Platform.Services()), _audit.Add, settings: () => effective);
+
+        var read = await dispatcher.HandleAsync(new PipeRequest(PipeRequestKind.ReadSettings), User, CancellationToken.None);
+
+        Assert.True(read.Ok, read.Error);
+        Assert.Equal(["실험실"], read.Settings!.Rules.Select(r => r.Name));
+        Assert.Equal(["실험실"], read.LockedRules);
+        Assert.False(read.PauseAllowed);
+        Assert.Empty(_audit);
+    }
+
+    [Fact]
     public async Task Pause_is_refused_when_the_policy_locks_it()
     {
         using var engine = _f.CreateEngine();
-        var dispatcher = new PipeDispatcher(engine, new Diagnostics(_f.Platform.Services()), _audit.Add, pauseAllowed: () => false);
+        var locked = new EffectiveSettings(_f.Config, ProtectedList.Defaults, new HashSet<string>(), PauseAllowed: false, []);
+        var dispatcher = new PipeDispatcher(engine, new Diagnostics(_f.Platform.Services()), _audit.Add, settings: () => locked);
 
         var pause = await dispatcher.HandleAsync(new PipeRequest(PipeRequestKind.Pause), Admin, CancellationToken.None);
 

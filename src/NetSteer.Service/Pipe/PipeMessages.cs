@@ -1,5 +1,6 @@
 using NetSteer.Contracts.Agent;
 using NetSteer.Core;
+using NetSteer.Core.Configuration;
 using NetSteer.Core.Planning;
 
 namespace NetSteer.Service.Pipe;
@@ -8,6 +9,7 @@ public enum PipeRequestKind
 {
     // 로그인한 사용자 누구나
     Status,
+    ReadSettings,
     Preview,
     Diagnose,
     RouteTest,
@@ -56,6 +58,14 @@ public sealed record PipeResponse(bool Ok)
     public IReadOnlyList<DiagnosticResult> Diagnostics { get; init; } = [];
 
     public RouteTestResult? RouteTest { get; init; }
+
+    /// <summary>합친 설정(관리 모드면 정책 + 로컬 층).</summary>
+    public NetSteerConfig? Settings { get; init; }
+
+    /// <summary>정책에서 와서 고칠 수 없는 규칙 이름.</summary>
+    public IReadOnlyList<string> LockedRules { get; init; } = [];
+
+    public bool? PauseAllowed { get; init; }
 
     public static PipeResponse Fail(string error) => new(false) { Error = error };
 }

@@ -1,0 +1,191 @@
+using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.Principal;
+using NetSteer.Core.Addressing;
+using NetSteer.Core.Host;
+using NetSteer.Core.Planning;
+using NetSteer.Platform.Net;
+using NetSteer.Platform.Windows;
+using NetSteer.Service;
+using NetSteer.Service.Host;
+using NetSteer.Service.Pipe;
+using NetSteer.Tests.Support;
+
+namespace NetSteer.Tests.Platform;
+
+/// <summary>
+/// 실제 Windows API 시험. 문서용 주소 대역(198.51.100.0/24, 192.0.2.0/24)과 "NetSteer:CI" 이름만 쓰고,
+/// 만든 것은 finally에서 지운다. GitHub Actions windows-latest(관리자 권한)에서 돈다.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public class WindowsPlatformTests
+{
+    private static readonly IpPrefix CiPrefix = IpPrefix.Parse("198.51.100.0/24");
+
+    [WindowsFact]
+    public void Native_structures_have_the_windows_sizes()
+    {
+        Assert.Equal(28, Marshal.SizeOf<SockAddrInet>());
+        Assert.Equal(104, Marshal.SizeOf<MibIpForwardRow2>());
+        Assert.Equal(168, Marshal.SizeOf<MibIpInterfaceRow>());
+        Assert.Equal(88, Marshal.SizeOf<MibIpNetRow2>());
+        Assert.Equal(532, Marshal.SizeOf<WlanNative.InterfaceInfo>());
+    }
+
+    [WindowsFact]
+    public void Host_reader_sees_an_up_adapter_with_ipv4()
+    {
+        var host = WindowsPlatform.Create().Host.ReadHost();
+
+        var adapter = UpIpv4Adapter(host);
+        Assert.NotEqual(0UL, adapter.Luid);
+        Assert.NotEqual(0, adapter.Ipv4Metric);
+    }
+
+    [WindowsFact]
+    public void Route_is_added_listed_and_removed_in_the_active_store()
+    {
+        var platform = WindowsPlatform.Create();
+        var adapter = UpIpv4Adapter(platform.Host.ReadHost());
+        var route = new RouteItem(CiPrefix, adapter.Id, null, 250, "CI");
+        try
+        {
+            platform.Routes.Add(route);
+            Assert.Contains(platform.Routes.List(), r => r.Key == route.Key);
+        }
+        finally
+        {
+            platform.Routes.Remove(route);
+        }
+
+        Assert.DoesNotContain(platform.Routes.List(), r => r.Key == route.Key);
+    }
+
+    [WindowsFact]
+    public async Task Route_change_raises_the_change_notice()
+    {
+        var platform = WindowsPlatform.Create();
+        var adapter = UpIpv4Adapter(platform.Host.ReadHost());
+        var route = new RouteItem(CiPrefix, adapter.Id, null, 250, "CI");
+        using var notifier = new WindowsChangeNotifier();
+        var raised = new TaskCompletionSource();
+        notifier.Changed += (_, _) => raised.TrySetResult();
+        try
+        {
+            platform.Routes.Add(route);
+            var finished = await Task.WhenAny(raised.Task, Task.Delay(TimeSpan.FromSeconds(10)));
+            Assert.Same(raised.Task, finished);
+        }
+        finally
+        {
+            platform.Routes.Remove(route);
+        }
+    }
+
+    [WindowsFact]
+    public void Metric_can_be_pinned_and_put_back()
+    {
+        var platform = WindowsPlatform.Create();
+        var adapter = UpIpv4Adapter(platform.Host.ReadHost());
+        var before = platform.Metrics.Read(adapter.Id, AddressFamily.InterNetwork);
+        try
+        {
+            platform.Metrics.Pin(adapter.Id, AddressFamily.InterNetwork, before.Metric);
+            var pinned = platform.Metrics.Read(adapter.Id, AddressFamily.InterNetwork);
+            Assert.False(pinned.Automatic);
+            Assert.Equal(before.Metric, pinned.Metric);
+        }
+        finally
+        {
+            if (before.Automatic)
+            {
+                platform.Metrics.RestoreAutomatic(adapter.Id, AddressFamily.InterNetwork);
+            }
+        }
+
+        Assert.Equal(before.Automatic, platform.Metrics.Read(adapter.Id, AddressFamily.InterNetwork).Automatic);
+    }
+
+    [WindowsFact]
+    public void Firewall_rule_is_added_read_back_and_removed()
+    {
+        var firewall = new WindowsFirewallStore();
+        var item = new FirewallItem("NetSteer:CI", @"C:\netsteer-ci\none.exe", null, [CiPrefix], "CI");
+        Assert.True(firewall.LocalRulesApply());
+        try
+        {
+            firewall.Upsert(item);
+            Assert.Contains(firewall.ListOwned(), f => f.SameValueAs(item));
+        }
+        finally
+        {
+            firewall.Remove(item.Name);
+        }
+
+        Assert.DoesNotContain(firewall.ListOwned(), f => f.Key == item.Key);
+    }
+
+    [WindowsFact]
+    public void Nrpt_rule_is_added_read_back_and_removed()
+    {
+        var nrpt = new WindowsNrptStore();
+        var item = new NrptItem(".netsteer-ci.invalid", [IPAddress.Parse("192.0.2.53")], "CI");
+        Assert.False(nrpt.GroupPolicyNrptPresent());
+        try
+        {
+            nrpt.Upsert(item);
+            Assert.Contains(nrpt.ListOwned(), n => n.SameValueAs(item));
+        }
+        finally
+        {
+            nrpt.Remove(item.Namespace);
+        }
+
+        Assert.DoesNotContain(nrpt.ListOwned(), n => n.Key == item.Key);
+    }
+
+    [WindowsFact]
+    public void Remote_sessions_can_be_listed()
+    {
+        Assert.NotNull(new TcpRemoteSessions().ActiveRemotePeers());
+    }
+
+    [WindowsFact]
+    public async Task Pipe_server_identifies_the_caller_from_its_token()
+    {
+        using var f = new EngineFixture();
+        using var engine = f.CreateEngine();
+        var audit = new List<string>();
+        var dispatcher = new PipeDispatcher(engine, new Diagnostics(f.Platform.Services()), audit.Add);
+        using var stop = new CancellationTokenSource();
+        var name = "NetSteer-CI-" + Guid.NewGuid().ToString("N");
+        var server = new PipeServer(dispatcher, audit.Add, name).RunAsync(stop.Token);
+
+        var status = await SendAsync(server, name, new PipeRequest(PipeRequestKind.Status));
+        var apply = await SendAsync(server, name, new PipeRequest(PipeRequestKind.Apply));
+        await stop.CancelAsync();
+        await server;
+
+        Assert.True(status.Ok, status.Error);
+        using var me = WindowsIdentity.GetCurrent();
+        Assert.Contains(audit, a => a.Contains(me.Name, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator), apply.Ok);
+    }
+
+    private static async Task<PipeResponse> SendAsync(Task server, string name, PipeRequest request)
+    {
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+        await client.ConnectAsync(5000);
+        await PipeProtocol.WriteAsync(client, request, CancellationToken.None);
+        var response = await PipeProtocol.ReadAsync<PipeResponse>(client, CancellationToken.None);
+        Assert.False(server.IsFaulted, server.Exception?.ToString());
+        return response ?? throw new InvalidDataException("응답 없음");
+    }
+
+    private static AdapterState UpIpv4Adapter(HostSnapshot host) =>
+        host.Adapters.FirstOrDefault(a => a.IsUp && a.Kind != AdapterKind.Vpn && a.HasAddress(AddressFamily.InterNetwork) && a.Gateways.Count > 0)
+        ?? throw new InvalidOperationException("게이트웨이가 있는 IPv4 어댑터가 없음");
+}
