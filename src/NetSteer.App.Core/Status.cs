@@ -46,6 +46,9 @@ public sealed class TrayState
     /// <summary>임시 전환 중이면 트레이 메뉴에 [원래 순서로]를 보인다.</summary>
     public bool PrimaryOverridden { get; private set; }
 
+    /// <summary>일시 중지 중이면 트레이 메뉴가 [다시 시작]을 보인다.</summary>
+    public bool Paused { get; private set; }
+
     /// <summary>status가 null이면 서비스에 닿지 못한 것.</summary>
     public IReadOnlyList<TrayNotification> Update(PipeStatus? status)
     {
@@ -99,6 +102,7 @@ public sealed class TrayState
 
         _warnings = [.. keys.Keys];
         PrimaryOverridden = status.SkippedPrimaries.Count > 0;
+        Paused = status.Paused;
         Icon = status.Paused ? TrayIcon.Paused : failing || status.Warnings.Count > 0 || rollback is not null ? TrayIcon.Warning : TrayIcon.Normal;
         Tooltip = status.Paused ? "NetSteer: 일시 중지됨"
             : $"NetSteer: 대표망 {(status.PrimaryManagedByVpn ? "VPN" : status.PrimaryNetworkId ?? "없음")}" + (PrimaryOverridden ? " (임시 전환)" : "");

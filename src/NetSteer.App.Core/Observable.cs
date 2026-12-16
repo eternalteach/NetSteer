@@ -21,6 +21,9 @@ public abstract class ObservableObject : INotifyPropertyChanged
         return true;
     }
 
+    /// <summary>모든 속성이 바뀌었다고 알린다(설정을 다시 읽은 뒤).</summary>
+    public void RaiseAll() => Raise(string.Empty);
+
     protected void Raise([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 

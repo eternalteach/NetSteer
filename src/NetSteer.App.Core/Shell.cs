@@ -5,8 +5,38 @@ using NetSteer.Service.Pipe;
 
 namespace NetSteer.App.Core;
 
+/// <summary>네트워크·규칙·대표망 화면이 묶는 편집 묶음. 설정 창과 정책 편집 창이 같은 화면을 쓴다.</summary>
+public interface ISettingsEditor
+{
+    NetworksViewModel Networks { get; }
+
+    RulesViewModel Rules { get; }
+
+    PrimaryViewModel Primary { get; }
+
+    RuleEditor RuleEditor { get; }
+
+    NetworkEditor NetworkEditor { get; }
+
+    IReadOnlyList<string> NetworkIds { get; }
+
+    void EditRule(RuleRow? row);
+
+    bool SaveRule();
+
+    bool RemoveRule(string name);
+
+    void EditNetwork(NetworkRow? row);
+
+    void NetworkFromAdapter(NetSteer.Core.Host.AdapterState adapter);
+
+    bool SaveNetwork();
+
+    bool RemoveNetwork(string id);
+}
+
 /// <summary>설정 프로그램 창 하나와 트레이가 함께 쓰는 화면 모델 묶음. 모든 변경은 미리보기 후 파이프로 서비스에 맡긴다.</summary>
-public sealed class MainViewModel : ServiceViewModel
+public sealed class MainViewModel : ServiceViewModel, ISettingsEditor
 {
     public MainViewModel(INetSteerClient client, TimeProvider time)
         : base(client)
@@ -145,8 +175,8 @@ public sealed class MainViewModel : ServiceViewModel
     /// <summary>"지금 붙어 있는 어댑터로 만들기".</summary>
     public void NetworkFromAdapter(NetSteer.Core.Host.AdapterState adapter)
     {
+        // 새 망이므로 OriginalId 없이 연다(저장하면 추가).
         NetworkEditor.Load(NetworksViewModel.CreateFromAdapter(adapter, NetworkIds));
-        NetworkEditor.Load(NetworkEditor.Build() is { } built ? built : null);
     }
 
     public bool SaveNetwork()
@@ -180,6 +210,9 @@ public sealed class MainViewModel : ServiceViewModel
 
     private void RaiseSettings()
     {
+        Networks.RaiseAll();
+        Rules.RaiseAll();
+        Primary.RaiseAll();
         Raise(nameof(NetworkIds));
         Raise(nameof(Draft));
     }
@@ -334,7 +367,7 @@ public sealed class ManualApplyViewModel(ManualApplyHost host, TimeProvider time
 }
 
 /// <summary>정책 편집 창: 같은 설정 화면으로 정책 본문을 고치고, 잠금을 정하고, 변경 요약을 본 뒤 TPM 키로 서명한다.</summary>
-public sealed class PolicyEditViewModel : ObservableObject
+public sealed class PolicyEditViewModel : ObservableObject, ISettingsEditor
 {
     private readonly ISigningKeyStore _keys;
     private PolicyEditSession _session;
@@ -431,6 +464,39 @@ public sealed class PolicyEditViewModel : ObservableObject
         return true;
     }
 
+    public void EditRule(RuleRow? row) => RuleEditor.Load(row?.Rule);
+
+    public bool RemoveRule(string name)
+    {
+        if (!Rules.Remove(name))
+        {
+            Message = Rules.Message;
+            return false;
+        }
+
+        RuleEditor.Load(null);
+        Changed();
+        return true;
+    }
+
+    public void EditNetwork(NetworkRow? row) => NetworkEditor.Load(row?.Network);
+
+    public void NetworkFromAdapter(NetSteer.Core.Host.AdapterState adapter) =>
+        NetworkEditor.Load(NetworksViewModel.CreateFromAdapter(adapter, NetworkIds));
+
+    public bool RemoveNetwork(string id)
+    {
+        if (!Networks.Remove(id))
+        {
+            Message = Networks.Message;
+            return false;
+        }
+
+        NetworkEditor.Load(null);
+        Changed();
+        return true;
+    }
+
     /// <summary>서명해 서명본 JSON을 돌려준다. 오류가 있으면 null과 Errors.</summary>
     public string? Sign()
     {
@@ -474,6 +540,9 @@ public sealed class PolicyEditViewModel : ObservableObject
 
     private void Changed()
     {
+        Networks.RaiseAll();
+        Rules.RaiseAll();
+        Primary.RaiseAll();
         Raise(nameof(NetworkIds));
         Refresh();
     }

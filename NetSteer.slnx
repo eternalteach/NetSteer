@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/NetSteer.App.Core/NetSteer.App.Core.csproj" />
+    <Project Path="src/NetSteer.App/NetSteer.App.csproj" />
     <Project Path="src/NetSteer.Contracts/NetSteer.Contracts.csproj" />
     <Project Path="src/NetSteer.Core/NetSteer.Core.csproj" />
     <Project Path="src/NetSteer.Platform/NetSteer.Platform.csproj" />

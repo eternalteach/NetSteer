@@ -1,0 +1,18 @@
+<Window x:Class="NetSteer.App.ConfirmWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NetSteer: 이 설정을 유지할까요?" Width="440" SizeToContent="Height"
+        ResizeMode="NoResize" Topmost="True" WindowStartupLocation="CenterScreen" ShowInTaskbar="True">
+  <StackPanel Margin="20">
+    <TextBlock Style="{StaticResource Heading}" Text="이 설정을 유지할까요?" />
+    <TextBlock TextWrapping="Wrap">
+      <Run Text="[유지]를 누르지 않으면 " /><Run Text="{Binding SecondsLeft, Mode=OneWay}" FontWeight="SemiBold" /><Run Text="초 뒤 이전 상태로 돌아갑니다." />
+    </TextBlock>
+    <TextBlock Style="{StaticResource Hint}" Text="인터넷과 사내 접속이 되는지 확인한 뒤 누르세요. 원격으로 접속해 있다가 연결이 끊겨도 저절로 되돌아갑니다." />
+    <TextBlock Text="{Binding Message}" Style="{StaticResource Error}" />
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+      <Button Content="유지" IsDefault="True" Click="OnKeep" />
+      <Button Content="되돌리기" IsCancel="True" Click="OnRevert" Margin="0" />
+    </StackPanel>
+  </StackPanel>
+</Window>
