@@ -22,7 +22,9 @@ public static class PipeProtocol
         BinaryPrimitives.WriteInt32LittleEndian(header, body.Length);
         await stream.WriteAsync(header, cancellationToken).ConfigureAwait(false);
         await stream.WriteAsync(body, cancellationToken).ConfigureAwait(false);
-        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+        // Flush는 부르지 않는다. Windows 파이프의 Flush(FlushFileBuffers)는 상대가 다 읽을 때까지 막혀,
+        // 한쪽이 쓰고 나서 읽는 순서에서 서로 기다린다. 파이프 쓰기는 버퍼 없이 바로 간다.
     }
 
     /// <summary>상대가 연결을 닫았으면 null.</summary>

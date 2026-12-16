@@ -55,6 +55,7 @@ internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error
         var json = await PipeProtocol.ReadRawAsync(pipe, cancellationToken).ConfigureAwait(false);
         if (json is null)
         {
+            error("파이프: 요청 없이 연결이 닫힘");
             return;
         }
 

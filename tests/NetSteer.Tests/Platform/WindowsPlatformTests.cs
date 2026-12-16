@@ -184,7 +184,7 @@ public class WindowsPlatformTests
         await PipeProtocol.WriteAsync(client, request, CancellationToken.None);
         var response = await PipeProtocol.ReadAsync<PipeResponse>(client, CancellationToken.None);
         Assert.False(server.IsFaulted, server.Exception?.ToString());
-        return response ?? throw new InvalidDataException("응답 없음: " + string.Join(" | ", audit));
+        return response ?? throw new InvalidDataException($"응답 없음(서버 {server.Status}): " + string.Join(" | ", audit) + " " + server.Exception);
     }
 
     private static string DescribeNrptClasses()
