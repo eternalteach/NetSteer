@@ -151,3 +151,118 @@ public static class SignatureVerifier
 1. **서명 방식(결정: 봉투 형식)**: 설계의 예시는 정책 JSON 안에 `"signature"` 칸을 둔다. 이 방식은 서명할 때와 확인할 때 JSON을 글자 하나까지 똑같이 만드는 규칙(정규화)이 필요하고, 여기서 틀리면 맞는 서명도 거부되거나 반대로 다른 내용이 통과할 수 있다. 그래서 정책 본문을 바이트 그대로 base64로 감싸고 그 바이트에 서명하는 봉투 형식(`keyId`, `alg`, `payload`, `signature`)을 추천한다. 서명 대상(그룹 ID, 버전, 본문)과 키·알고리즘(TPM의 ECDSA P-256)은 설계 그대로다.
 2. **보호 대상 목록의 형식(결정: 추천대로)**: 설계는 "설치 때 MSI로 넣고 정책으로는 늘리기만"이라고만 정한다. 앱 실행 파일 경로, 도메인, IP 대역 세 종류를 받는 목록으로 만들고, Windows 업데이트와 Microsoft Defender는 기본으로 넣는다.
 3. **CI(결정: 추천대로)**: GitHub Actions로 PR마다 Linux 테스트와 Windows 빌드를 돌린다(공개 저장소라 비용 없음).
+
+## 2단계(PC 서비스) 계획 문서
+
+### 1. 기능 개요
+
+1단계의 두뇌(계획·차이·금지 규칙·서명 검증)를 실제 PC에서 돌리는 SYSTEM 서비스를 만든다. 서비스는 Windows의 변경 알림을 2초 묶어 받고, 감지 → 계획 → 비교 → 스냅샷 → 적용 → 점검 → 확정 또는 복원을 돈다. 설정 프로그램과는 이름 있는 파이프로 이야기하고, 관리 모드면 공유 정책 파일(B 방식)을 받아 서명을 확인한다. 서버 연결(에이전트)은 4단계에서 붙인다.
+
+Windows를 직접 부르는 부분은 `NetSteer.Platform`에 모으고 인터페이스 뒤에 둔다. 흐름 전체는 가짜 Platform으로 Linux에서 테스트하고, 실제 호출은 GitHub Actions의 Windows 작업에서 위험 없는 시험 항목(문서용 주소 대역, `NetSteer:CI` 이름)으로 확인한다. 모든 프로젝트는 `net10.0`으로 두고 Windows 전용 코드에 `[SupportedOSPlatform("windows")]`를 붙인다. 그래서 흐름 코드는 Linux에서 빌드·테스트되고, 서비스 실행 파일은 Windows에서만 돈다.
+
+### 2. 인터페이스 설계
+
+`NetSteer.Platform` (Windows 구현과 인터페이스)
+
+```csharp
+public interface IHostReader { HostSnapshot ReadHost(); }                 // 어댑터, NLA 분류, VPN 상태, 방화벽 로컬 규칙 병합 여부
+public interface IRouteStore                                              // IP Helper: CreateIpForwardEntry2 / DeleteIpForwardEntry2 / GetIpForwardTable2
+{
+    IReadOnlyList<RouteEntry> List();
+    void Add(RouteEntry route); void Remove(RouteEntry route);
+}
+public interface IMetricStore                                             // GetIpInterfaceEntry / SetIpInterfaceEntry (UseAutomaticMetric 포함)
+{
+    InterfaceMetric Get(Guid adapterId, AddressFamily family);
+    void Set(Guid adapterId, AddressFamily family, int metric); void RestoreAutomatic(Guid adapterId, AddressFamily family);
+}
+public interface INrptStore { IReadOnlyList<NrptItem> ListOwned(); void Upsert(NrptItem item); void Remove(string ns); bool GroupPolicyNrptPresent(); }
+public interface IFirewallStore { IReadOnlyList<FirewallItem> ListOwned(); void Upsert(FirewallItem item); void Remove(string name); bool LocalRulesApply(); }
+public interface IChangeNotifier { event EventHandler Changed; }          // NotifyRouteChange2 / NotifyIpInterfaceChange / NotifyUnicastIpAddressChange
+public interface IProbe { Task<bool> TryConnectAsync(Uri target, TimeSpan timeout, CancellationToken ct); }
+public interface IDomainResolver { Task<IReadOnlyList<IPAddress>> ResolveAsync(string domain, CancellationToken ct); }
+public interface IRemoteSessions { IReadOnlyList<IPAddress> ActiveRemotePeers(); }   // 지금 연결된 RDP(3389)·SSH(22) 상대 주소
+public interface IDhcp { void Renew(Guid adapterId); }
+```
+
+`NetSteer.Service` (흐름. Windows 의존 없음, 호스트 연결만 Windows 전용)
+
+```csharp
+public sealed class Journal                        // C:\ProgramData\NetSteer\journal\journal.json, 임시 파일에 쓰고 바꿔 끼움
+{
+    JournalState State { get; }                    // Idle, Applying, AwaitingConfirm, Committed, RolledBack
+    IReadOnlyList<SnapshotEntry> Snapshot { get; } // 바꾸기 전 값(자동 메트릭 여부 포함)
+    IReadOnlyList<RouteEntry> OwnedRoutes { get; } // 프로그램이 넣은 경로 (대역, 다음 홉, 어댑터, 메트릭)
+}
+public sealed class Engine
+{
+    Task<CycleResult> RunCycleAsync(CycleTrigger trigger, CancellationToken ct);   // Automatic | User(applyId)
+    void Confirm(Guid applyId);                                                    // 30초 확인 창의 [유지]
+    Task RevertAsync(); Task PauseAsync(); Task ResumeAsync(); Task ResetToDefaultsAsync();
+    EngineStatus Status { get; }                                                   // 대표망, 규칙별 상태, 경고, 마지막 결과
+}
+public sealed class Debouncer(TimeSpan window, TimeProvider time);                // 알림 2초 묶음, 자기 적용 중 알림 무시
+public sealed class PolicyFetcher                                                  // 공유 폴더 또는 HTTPS에서 봉투를 받아 SignatureVerifier로 확인
+{
+    Task<PolicyFetchResult> FetchAsync(CancellationToken ct);                      // 실패하면 마지막 정책 유지
+}
+public sealed class Diagnostics { IReadOnlyList<DiagnosticResult> Run(); }         // Contracts의 DiagnosticResult 사용
+public static class PipeProtocol                                                   // 4바이트 길이 + UTF-8 JSON, 한 메시지 최대 1MB
+public sealed class PipeDispatcher                                                 // 요청 종류별 권한 확인 후 Engine 호출
+{
+    PipeResponse Handle(PipeRequest request, CallerIdentity caller);
+}
+public sealed record CallerIdentity(string User, bool IsElevatedAdmin, bool IsOperator);
+```
+
+파이프 요청: 상태 읽기, 설정 읽기, 미리보기, 적용(확인 창 포함), 유지, 되돌리기, 일시 중지·재개, 기본값 복원, 환경 진단, 경로 테스트(이 주소는 어디로 나가나). 앞의 둘과 미리보기·진단·경로 테스트는 로그인한 사용자 누구나, 나머지는 바꾸는 요청이라 권한이 있어야 한다.
+
+### 3. 테스트 범위
+
+흐름(가짜 Platform, Linux)
+
+- [MUST] 바뀔 것이 없으면 아무것도 쓰지 않는다
+- [MUST] 첫 변경 전에 스냅샷이 저널에 저장되고, 변경은 1단계 Differ 순서대로 Platform에 간다
+- [MUST] 변경 하나가 실패하면 그때까지 바꾼 것을 거꾸로 되돌리고, 저널은 RolledBack, 이유가 상태에 남는다
+- [MUST] 점검(규칙 확인 대상, 대표망 인터넷 확인)이 실패하면 복원하고, 통과하면 Committed가 된다
+- [MUST] 사용자 적용은 확인 창 시간 안에 [유지]가 오면 확정, 시간이 지나면 복원한다
+- [MUST] 금지 규칙에 걸린 계획은 하나도 적용하지 않고 거부 이유를 남긴다
+- [MUST] 2초 안에 온 알림 여러 개는 계획 한 번으로 묶이고, 자기 적용 중 생긴 알림으로 다시 돌지 않는다
+- [MUST] 서비스가 적용 도중 죽어 저널이 Applying이면, 다시 시작할 때 스냅샷으로 복원부터 한다
+- [MUST] 프로그램이 넣은 경로가 남에 의해 3회 연속 지워지면 그 규칙을 멈추고 알린다. 2회까지는 다시 넣는다
+- [MUST] 기본값 복원과 되돌리기는 저널 기록과 지금 상태가 같은 경로, "NetSteer:" 이름의 NRPT·방화벽 항목만 지우고, 메트릭은 스냅샷 값(자동 여부 포함)으로 돌린다. VPN이 만든 같은 대역 경로는 남는다
+- [MUST] 일시 중지 중에는 알림이 와도 적용하지 않고, 재개하면 설정대로 다시 적용한다
+- [MUST] 자동 재적용은 지금 연결된 원격 접속(RDP·SSH) 상대 주소를 포함하는 경로 변경을 건너뛰고 경고한다(열린 질문 2)
+- [MUST] 도메인 경로용 이름 풀이 결과가 계획에 들어가고, 풀이가 실패하면 /32 경로 없이 NRPT만 적용한다
+- [MUST] 방화벽 로컬 규칙이 병합되지 않거나 그룹 정책 NRPT가 있으면 진단에 나오고, 해당 규칙이 "회사 정책으로 불가"가 된다
+
+정책 받기
+
+- [MUST] 그룹이 같고 버전이 높은 서명 정책을 받으면 저장하고 정책 층으로 쓴다
+- [MUST] 받기 실패, 서명 오류, 같거나 낮은 버전이면 마지막 정책을 그대로 쓰고 이유를 알린다
+- [MUST] 정책의 폐기 키 목록은 저장되고 줄어들지 않는다
+
+파이프
+
+- [MUST] 바꾸는 요청은 상승된 관리자 토큰이나 "NetSteer 운영자" 그룹만 통과하고, 거부는 기록한다(열린 질문 1)
+- [MUST] 길이 머리 + JSON 메시지가 실제 파이프로 오가고, 1MB를 넘는 메시지는 끊는다
+- [OPTIONAL] 잘못된 JSON이 와도 서비스가 죽지 않고 오류 응답을 준다
+
+Windows CI(실제 API, `windows-latest`에서만 실행)
+
+- [MUST] 어댑터와 경로 표를 읽고 기본 경로가 있는 어댑터를 찾는다
+- [MUST] 문서용 대역(198.51.100.0/24) 경로를 넣고, 목록에서 찾고, 지운다
+- [MUST] `NetSteer:CI` 방화벽 차단 규칙(없는 프로그램 경로)을 넣고, 읽고, 지운다
+- [MUST] `.netsteer-ci.invalid` NRPT 규칙을 넣고, 읽고, 지운다
+- [OPTIONAL] 어댑터 메트릭을 지금 값 그대로 다시 써 보고 자동 메트릭 여부를 읽는다
+
+### 4. 열린 질문
+
+1. **"Administrators"의 뜻(설계 보완)**: 설계는 설정 변경을 "Administrators와 NetSteer 운영자 그룹"에 허용한다. Windows는 관리자 계정도 평소에는 권한을 뺀 토큰으로 프로그램을 돌리므로, 이 토큰을 관리자로 쳐 주면 그 사용자로 도는 악성코드도 서비스를 통해 설정을 바꿀 수 있다(보안 설계의 첫 번째 위험). 그래서 관리자는 "관리자 권한으로 실행"한 경우만 인정하고, 평소에 쓰려면 운영자 그룹에 넣는 것을 추천한다. 설치할 때 설치한 사용자를 운영자 그룹에 넣는 선택 항목은 5단계 MSI에 둔다.
+2. **원격 접속 보호와 자동 재적용(설계 보완)**: 설계는 원격 접속이 쓰는 경로를 바꾸면 "미리보기에서 빨간색, 확인 창 복원 강제"라고 정한다. 사람이 없는 자동 재적용에서는 확인할 사람이 없어 30초 뒤 되돌리기가 반복된다. 그래서 자동 재적용은 그 변경만 건너뛰고 경고하며, 사람이 직접 적용할 때만 확인 창과 함께 바꾸는 것을 추천한다.
+3. **NRPT 저장 위치(설계 범위 안의 선택)**: 그룹 정책 위치가 아니라 로컬 NRPT(WMI `MSFT_DnsClientNrptRule`, `Add-DnsClientNrptRule`과 같은 곳)에 쓴다. 그룹 정책 NRPT가 있으면 Windows가 로컬 NRPT를 쓰지 않으므로, 이때는 진단에서 알리고 도메인 규칙을 "회사 정책으로 불가"로 둔다. 이 동작은 Windows CI에서 확인한다.
+
+### 5. 이 환경에서 확인할 수 없는 것
+
+- 서비스를 SYSTEM으로 설치해 돌리는 것, 실제 망 변경 알림, 회사 VPN과의 공존, 실제 사용자 계정으로 파이프 권한 확인, 이벤트 로그 기록은 실제 Windows PC에서 확인해야 한다.
+- `CreateIpForwardEntry2`로 넣은 경로가 재부팅 뒤 남지 않는지(설계의 "활성 저장소에만")는 Windows에서 재부팅해 확인해야 한다. 남는다면 경로를 넣을 때 저장소를 지정하는 다른 호출로 바꾼다.
