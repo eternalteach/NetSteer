@@ -138,10 +138,12 @@ public class WindowsPlatformTests
         {
             nrpt.Upsert(item);
             Assert.Contains(nrpt.ListOwned(), n => n.SameValueAs(item));
-        }
-        finally
-        {
             nrpt.Remove(item.Namespace);
+        }
+        catch (Microsoft.Management.Infrastructure.CimException ex)
+        {
+            // 실패하면 실제 WMI 클래스 모양을 남겨 다음 수정에 쓴다.
+            throw new InvalidOperationException(ex.Message + "\n" + DescribeNrptClasses(), ex);
         }
 
         Assert.DoesNotContain(nrpt.ListOwned(), n => n.Key == item.Key);
@@ -164,8 +166,8 @@ public class WindowsPlatformTests
         var name = "NetSteer-CI-" + Guid.NewGuid().ToString("N");
         var server = new PipeServer(dispatcher, audit.Add, name).RunAsync(stop.Token);
 
-        var status = await SendAsync(server, name, new PipeRequest(PipeRequestKind.Status));
-        var apply = await SendAsync(server, name, new PipeRequest(PipeRequestKind.Apply));
+        var status = await SendAsync(server, name, new PipeRequest(PipeRequestKind.Status), audit);
+        var apply = await SendAsync(server, name, new PipeRequest(PipeRequestKind.Apply), audit);
         await stop.CancelAsync();
         await server;
 
@@ -175,14 +177,27 @@ public class WindowsPlatformTests
         Assert.Equal(new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator), apply.Ok);
     }
 
-    private static async Task<PipeResponse> SendAsync(Task server, string name, PipeRequest request)
+    private static async Task<PipeResponse> SendAsync(Task server, string name, PipeRequest request, List<string> audit)
     {
         using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
         await client.ConnectAsync(5000);
         await PipeProtocol.WriteAsync(client, request, CancellationToken.None);
         var response = await PipeProtocol.ReadAsync<PipeResponse>(client, CancellationToken.None);
         Assert.False(server.IsFaulted, server.Exception?.ToString());
-        return response ?? throw new InvalidDataException("응답 없음");
+        return response ?? throw new InvalidDataException("응답 없음: " + string.Join(" | ", audit));
+    }
+
+    private static string DescribeNrptClasses()
+    {
+        using var session = Microsoft.Management.Infrastructure.CimSession.Create(null);
+        var lines = new List<string>();
+        foreach (var c in session.EnumerateClasses(@"root\Microsoft\Windows\DNS").Where(c => c.CimSystemProperties.ClassName.Contains("Nrpt", StringComparison.OrdinalIgnoreCase)))
+        {
+            lines.Add(c.CimSystemProperties.ClassName + ": " + string.Join(", ", c.CimClassMethods.Select(m =>
+                m.Name + "(" + string.Join(", ", m.Parameters.Select(p => p.Name + ":" + p.CimType)) + ")")));
+        }
+
+        return string.Join("\n", lines);
     }
 
     private static AdapterState UpIpv4Adapter(HostSnapshot host) =>

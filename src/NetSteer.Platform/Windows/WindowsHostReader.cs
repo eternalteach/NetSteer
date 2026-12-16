@@ -4,20 +4,19 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using Microsoft.Management.Infrastructure;
 using NetSteer.Core.Addressing;
 using NetSteer.Core.Host;
 
 namespace NetSteer.Platform.Windows;
 
 /// <summary>
-/// 지금 PC 상태를 읽는다: 어댑터(NetworkInterface), 메트릭(IP Helper), NLA 분류(NetworkListManager),
+/// 지금 PC 상태를 읽는다: 어댑터(NetworkInterface), 메트릭(IP Helper), NLA 분류(WMI 연결 프로필),
 /// SSID(wlanapi), 게이트웨이 MAC(이웃 표), VPN 상태, 방화벽 로컬 규칙 병합 여부.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsHostReader(IMetricStore metrics, IRouteStore routes, IFirewallStore firewall) : IHostReader
 {
-    private static readonly Guid NetworkListManagerClsid = new("DCB00C01-570F-4A9B-8D69-199FDBA5723B");
-
     public HostSnapshot ReadHost()
     {
         var categories = NlaCategories();
@@ -42,7 +41,7 @@ public sealed class WindowsHostReader(IMetricStore metrics, IRouteStore routes, 
         };
     }
 
-    private AdapterState Read(NetworkInterface nic, Guid id, IReadOnlyDictionary<Guid, NlaCategory> categories, IReadOnlyDictionary<Guid, string> ssids)
+    private AdapterState Read(NetworkInterface nic, Guid id, IReadOnlyDictionary<uint, NlaCategory> categories, IReadOnlyDictionary<Guid, string> ssids)
     {
         var props = nic.GetIPProperties();
         var gateways = props.GatewayAddresses.Select(g => g.Address).Where(a => !a.Equals(IPAddress.Any) && !a.Equals(IPAddress.IPv6Any)).ToList();
@@ -64,7 +63,7 @@ public sealed class WindowsHostReader(IMetricStore metrics, IRouteStore routes, 
             DnsServers = props.DnsAddresses.ToList(),
             DnsSuffix = string.IsNullOrEmpty(props.DnsSuffix) ? null : props.DnsSuffix,
             Ssid = ssids.GetValueOrDefault(id),
-            Category = categories.GetValueOrDefault(id, NlaCategory.Public),
+            Category = luid != 0 && Native.ConvertInterfaceLuidToIndex(luid, out var index) == 0 ? categories.GetValueOrDefault(index, NlaCategory.Public) : NlaCategory.Public,
             Ipv4Metric = v4?.Metric ?? 0,
             Ipv6Metric = v6?.Metric ?? 0,
             AutomaticMetric = (v4?.Automatic ?? true) && (v6?.Automatic ?? true),
@@ -114,21 +113,25 @@ public sealed class WindowsHostReader(IMetricStore metrics, IRouteStore routes, 
         return length == 0 ? null : Convert.ToHexString(((ReadOnlySpan<byte>)row.PhysicalAddress)[..length]);
     }
 
-    private static Dictionary<Guid, NlaCategory> NlaCategories()
+    /// <summary>NLA 분류(Get-NetConnectionProfile과 같은 WMI MSFT_NetConnectionProfile), 인터페이스 번호별.</summary>
+    private static Dictionary<uint, NlaCategory> NlaCategories()
     {
-        var result = new Dictionary<Guid, NlaCategory>();
-        var type = Type.GetTypeFromCLSID(NetworkListManagerClsid, throwOnError: true)!;
-        dynamic manager = Activator.CreateInstance(type)!;
-        foreach (dynamic connection in manager.GetNetworkConnections())
+        var result = new Dictionary<uint, NlaCategory>();
+        using var session = CimSession.Create(null);
+        foreach (var profile in session.EnumerateInstances(@"root\StandardCimv2", "MSFT_NetConnectionProfile"))
         {
-            Guid adapterId = connection.GetAdapterId();
-            int category = connection.GetNetwork().GetCategory();
-            result[adapterId] = category switch
+            using (profile)
             {
-                1 => NlaCategory.Private,
-                2 => NlaCategory.DomainAuthenticated,
-                _ => NlaCategory.Public,
-            };
+                if (profile.CimInstanceProperties["InterfaceIndex"]?.Value is uint index)
+                {
+                    result[index] = Convert.ToUInt32(profile.CimInstanceProperties["NetworkCategory"]?.Value ?? 0u, System.Globalization.CultureInfo.InvariantCulture) switch
+                    {
+                        1 => NlaCategory.Private,
+                        2 => NlaCategory.DomainAuthenticated,
+                        _ => NlaCategory.Public,
+                    };
+                }
+            }
         }
 
         return result;

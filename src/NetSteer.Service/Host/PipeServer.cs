@@ -42,9 +42,10 @@ internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error
             {
                 return;
             }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                error($"파이프 처리 실패: {ex.Message}");
+                // 한 요청의 실패로 파이프 인스턴스가 멈추지 않게 하되, 반드시 기록한다.
+                error($"파이프 처리 실패: {ex}");
             }
         }
     }
@@ -60,6 +61,7 @@ internal sealed class PipeServer(PipeDispatcher dispatcher, Action<string> error
         var caller = Identify(pipe);
         var response = await dispatcher.HandleRawAsync(json, caller, cancellationToken).ConfigureAwait(false);
         await PipeProtocol.WriteAsync(pipe, response, cancellationToken).ConfigureAwait(false);
+        pipe.WaitForPipeDrain(); // 상대가 응답을 다 읽기 전에 닫으면 Windows가 남은 데이터를 버린다.
     }
 
     private static CallerIdentity Identify(NamedPipeServerStream pipe)

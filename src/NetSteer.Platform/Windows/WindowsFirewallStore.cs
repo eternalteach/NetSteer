@@ -47,10 +47,15 @@ public sealed class WindowsFirewallStore : IFirewallStore
     public void Upsert(FirewallItem item)
     {
         ArgumentNullException.ThrowIfNull(item);
+        if (item.Name.Contains('|', StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"방화벽 규칙 이름에는 | 문자를 쓸 수 없음: {item.Name}");
+        }
+
         Remove(item.Name);
         dynamic rule = Create("HNetCfg.FWRule");
         rule.Name = item.Name;
-        rule.Description = JsonSerializer.Serialize(item, ConfigSerializer.Options);
+        rule.Description = StoredJson.Write(item);
         rule.Grouping = Grouping;
         rule.Direction = DirectionOut;
         rule.Action = ActionBlock;
