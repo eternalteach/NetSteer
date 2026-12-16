@@ -90,6 +90,15 @@ public interface IDhcp
     void Renew(Guid adapterId);
 }
 
+/// <summary>Windows가 이 목적지에 실제로 고르는 경로(GetBestRoute2).</summary>
+public sealed record BestRoute(Guid AdapterId, IPAddress? NextHop, int Metric);
+
+public interface IBestRoute
+{
+    /// <summary>경로가 없으면 null.</summary>
+    BestRoute? Find(IPAddress destination);
+}
+
 /// <summary>서비스가 쓰는 Windows 기능 묶음.</summary>
 public sealed record PlatformServices(
     IHostReader Host,
@@ -100,4 +109,8 @@ public sealed record PlatformServices(
     IProbe Probe,
     IDomainResolver Resolver,
     IRemoteSessions RemoteSessions,
-    IDhcp Dhcp);
+    IDhcp Dhcp)
+{
+    /// <summary>경로 테스트의 "Windows가 고른 실제 경로". 없으면 그 칸을 비운다.</summary>
+    public IBestRoute? BestRoute { get; init; }
+}

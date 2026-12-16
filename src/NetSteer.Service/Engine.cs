@@ -41,7 +41,19 @@ public sealed record Preview(Plan Plan, ChangeSet Changes)
     }
 }
 
-public sealed record RouteTestResult(string? NetworkId, string? Rule, Guid? AdapterId);
+public sealed record RouteTestResult(string? NetworkId, string? Rule, Guid? AdapterId)
+{
+    public System.Net.IPAddress? Address { get; init; }
+
+    /// <summary>도메인을 넣었으면 풀이 결과.</summary>
+    public IReadOnlyList<System.Net.IPAddress> Resolved { get; init; } = [];
+
+    /// <summary>Windows가 실제로 고른 경로. 이 PC에서 알 수 없으면 null.</summary>
+    public BestRoute? Actual { get; init; }
+
+    /// <summary>[연결 테스트]를 했으면 결과.</summary>
+    public bool? Connected { get; init; }
+}
 
 public sealed record EngineStatus(JournalState State, bool Paused, CycleResult? Last, string? LastReason, DateTimeOffset? ConfirmDeadline);
 
@@ -236,21 +248,56 @@ public sealed class Engine : IDisposable
 
     /// <summary>바꿀 내용 미리보기. 아무것도 쓰지 않는다.</summary>
     public Task<Preview> PreviewAsync(CancellationToken cancellationToken) =>
-        LockedAsync(async () =>
+        LockedAsync(() => PreviewCoreAsync(_config(), _protected(), cancellationToken), cancellationToken);
+
+    /// <summary>저장하기 전 설정으로 미리보기(설정 프로그램의 [미리보기]). 아무것도 쓰지 않는다.</summary>
+    public Task<Preview> PreviewAsync(NetSteerConfig config, ProtectedList protectedList, CancellationToken cancellationToken) =>
+        LockedAsync(() => PreviewCoreAsync(config, protectedList, cancellationToken), cancellationToken);
+
+    /// <summary>
+    /// 경로 테스트: 이 주소(또는 도메인)가 NetSteer 계획상 어느 망·규칙으로 가는지, Windows가 실제로 고른 경로,
+    /// 포트를 주면 TCP 연결 결과까지.
+    /// </summary>
+    public async Task<RouteTestResult> RouteTestAsync(string target, int? port, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(target);
+        IReadOnlyList<System.Net.IPAddress> resolved = [];
+        if (!System.Net.IPAddress.TryParse(target, out var address))
         {
-            var config = _config();
-            var warnings = new List<Issue>();
-            var host = await ResolveDomainsAsync(config, _platform.Host.ReadHost(), warnings, cancellationToken).ConfigureAwait(false);
-            var plan = ApplyNrptLock(Planner.Compute(config, host, _protected()), warnings);
-            var stopped = _journal.Data.StoppedRules.ToHashSet(StringComparer.Ordinal);
-            plan = plan with
-            {
-                Desired = plan.Desired with { Routes = [.. plan.Desired.Routes.Where(r => !stopped.Contains(r.Rule))] },
-                Warnings = [.. plan.Warnings, .. warnings],
-            };
-            var changes = plan.CanApply ? Differ.Diff(plan.Desired, CurrentOwned(_platform.Routes.List())) : new ChangeSet([]);
-            return new Preview(plan, changes);
-        }, cancellationToken);
+            resolved = await _platform.Resolver.ResolveAsync(target, cancellationToken).ConfigureAwait(false);
+            address = (resolved.Count > 0 ? resolved[0] : null) ?? throw new InvalidOperationException($"{target}의 주소를 찾지 못했습니다.");
+        }
+
+        var preview = await PreviewAsync(cancellationToken).ConfigureAwait(false);
+        var result = preview.RouteTest(address) with
+        {
+            Address = address,
+            Resolved = resolved,
+            Actual = _platform.BestRoute?.Find(address),
+        };
+        if (port is { } p)
+        {
+            var uri = new Uri($"tcp://{(address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? $"[{address}]" : address.ToString())}:{p}");
+            result = result with { Connected = await _platform.Probe.TryConnectAsync(uri, ProbeTimeout, cancellationToken).ConfigureAwait(false) };
+        }
+
+        return result;
+    }
+
+    private async Task<Preview> PreviewCoreAsync(NetSteerConfig config, ProtectedList protectedList, CancellationToken cancellationToken)
+    {
+        var warnings = new List<Issue>();
+        var host = await ResolveDomainsAsync(config, _platform.Host.ReadHost(), warnings, cancellationToken).ConfigureAwait(false);
+        var plan = ApplyNrptLock(Planner.Compute(config, host, protectedList), warnings);
+        var stopped = _journal.Data.StoppedRules.ToHashSet(StringComparer.Ordinal);
+        plan = plan with
+        {
+            Desired = plan.Desired with { Routes = [.. plan.Desired.Routes.Where(r => !stopped.Contains(r.Rule))] },
+            Warnings = [.. plan.Warnings, .. warnings],
+        };
+        var changes = plan.CanApply ? Differ.Diff(plan.Desired, CurrentOwned(_platform.Routes.List())) : new ChangeSet([]);
+        return new Preview(plan, changes);
+    }
 
     /// <summary>지금 상태(파이프의 상태 읽기).</summary>
     public EngineStatus Status => new(_journal.State, _journal.Data.Paused, LastResult, _journal.Data.LastReason, _journal.Data.ConfirmDeadline);

@@ -41,6 +41,12 @@ public enum IssueCode
 
     /// <summary>관리 모드인데 확인된 정책이 아직 없어 아무것도 적용하지 않는다.</summary>
     PolicyNotReceived,
+
+    /// <summary>정책에서 온 규칙이라 로컬에서 고칠 수 없다.</summary>
+    PolicyRuleLocked,
+
+    /// <summary>관리 모드에서는 PC 설정 대신 로컬 층만 저장할 수 있다.</summary>
+    ManagedSettingsLocked,
 }
 
 /// <summary>검증·계획·금지 규칙이 내는 한 줄 메시지. Subject는 규칙이나 네트워크 이름.</summary>
