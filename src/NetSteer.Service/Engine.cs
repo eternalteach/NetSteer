@@ -25,6 +25,26 @@ public enum CycleOutcome
     Paused,
 }
 
+public sealed record Preview(Plan Plan, ChangeSet Changes)
+{
+    /// <summary>이 주소로 가는 연결이 어느 망, 어느 규칙으로 나가는지(가장 긴 일치, 없으면 대표망).</summary>
+    public RouteTestResult RouteTest(System.Net.IPAddress address)
+    {
+        var route = Plan.Desired.Routes.Where(r => r.Destination.Contains(address)).MaxBy(r => r.Destination.Length);
+        if (route is null)
+        {
+            return new RouteTestResult(Plan.PrimaryManagedByVpn ? null : Plan.PrimaryNetworkId, null, null);
+        }
+
+        var network = Plan.Matches.FirstOrDefault(m => m.Adapter.Id == route.AdapterId)?.NetworkId;
+        return new RouteTestResult(network, route.Rule, route.AdapterId);
+    }
+}
+
+public sealed record RouteTestResult(string? NetworkId, string? Rule, Guid? AdapterId);
+
+public sealed record EngineStatus(JournalState State, bool Paused, CycleResult? Last, string? LastReason, DateTimeOffset? ConfirmDeadline);
+
 public sealed record CycleResult(CycleOutcome Outcome, Plan? Plan, Guid? ApplyId, string? Reason)
 {
     public IReadOnlyList<Issue> Warnings { get; init; } = [];
@@ -201,6 +221,27 @@ public sealed class Engine : IDisposable
         Commit(routes, plan.Desired.Metrics);
         return new CycleResult(CycleOutcome.Committed, plan, applyId, null) { Warnings = plan.Warnings };
     }
+
+    /// <summary>바꿀 내용 미리보기. 아무것도 쓰지 않는다.</summary>
+    public Task<Preview> PreviewAsync(CancellationToken cancellationToken) =>
+        LockedAsync(async () =>
+        {
+            var config = _config();
+            var warnings = new List<Issue>();
+            var host = await ResolveDomainsAsync(config, _platform.Host.ReadHost(), warnings, cancellationToken).ConfigureAwait(false);
+            var plan = ApplyNrptLock(Planner.Compute(config, host, _protected), warnings);
+            var stopped = _journal.Data.StoppedRules.ToHashSet(StringComparer.Ordinal);
+            plan = plan with
+            {
+                Desired = plan.Desired with { Routes = [.. plan.Desired.Routes.Where(r => !stopped.Contains(r.Rule))] },
+                Warnings = [.. plan.Warnings, .. warnings],
+            };
+            var changes = plan.CanApply ? Differ.Diff(plan.Desired, CurrentOwned(_platform.Routes.List())) : new ChangeSet([]);
+            return new Preview(plan, changes);
+        }, cancellationToken);
+
+    /// <summary>지금 상태(파이프의 상태 읽기).</summary>
+    public EngineStatus Status => new(_journal.State, _journal.Data.Paused, LastResult, _journal.Data.LastReason, _journal.Data.ConfirmDeadline);
 
     /// <summary>[기본값으로 복원]. NetSteer가 만든 것만 지우고, VPN이 아닌 어댑터를 자동 메트릭으로 돌린 뒤 DHCP를 갱신한다.</summary>
     public Task<IReadOnlyList<string>> ResetToDefaultsAsync(CancellationToken cancellationToken) =>
