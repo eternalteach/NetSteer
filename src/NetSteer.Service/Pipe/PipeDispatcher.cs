@@ -7,9 +7,9 @@ namespace NetSteer.Service.Pipe;
 
 /// <summary>
 /// 파이프 요청을 엔진에 넘긴다. 바꾸는 요청은 상승된 관리자 토큰이나 "NetSteer 운영자" 그룹만 통과하고,
-/// 거부는 audit으로 기록한다(설계 "프로그램 사이 통신", 보안 설계 1번 위험).
+/// 거부는 audit으로 기록한다(설계 "프로그램 사이 통신", 보안 설계 1번 위험). 정책이 잠근 일시 중지도 거부한다.
 /// </summary>
-public sealed class PipeDispatcher(Engine engine, Diagnostics diagnostics, Action<string> audit)
+public sealed class PipeDispatcher(Engine engine, Diagnostics diagnostics, Action<string> audit, Func<bool>? pauseAllowed = null)
 {
     public async Task<PipeResponse> HandleRawAsync(string json, CallerIdentity caller, CancellationToken cancellationToken)
     {
@@ -34,6 +34,12 @@ public sealed class PipeDispatcher(Engine engine, Diagnostics diagnostics, Actio
         {
             audit($"거부: {caller.User}의 {request.Kind} 요청(관리자 권한으로 실행하거나 NetSteer 운영자 그룹이어야 함)");
             return PipeResponse.Fail("이 작업은 관리자 권한으로 실행하거나 NetSteer 운영자 그룹이어야 합니다.");
+        }
+
+        if (request.Kind == PipeRequestKind.Pause && pauseAllowed is not null && !pauseAllowed())
+        {
+            audit($"거부: {caller.User}의 {request.Kind} 요청(정책이 일시 중지를 허용하지 않음)");
+            return PipeResponse.Fail("회사 정책이 일시 중지를 허용하지 않습니다.");
         }
 
         if (PipeRequest.Changes(request.Kind))

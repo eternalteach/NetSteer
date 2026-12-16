@@ -62,11 +62,17 @@ public sealed class Engine : IDisposable
     private readonly Func<NetSteerConfig> _config;
     private readonly Journal _journal;
     private readonly TimeProvider _time;
-    private readonly ProtectedList _protected;
+    private readonly Func<ProtectedList> _protected;
     private readonly ChangeApplier _applier;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public Engine(PlatformServices platform, Func<NetSteerConfig> config, Journal journal, TimeProvider time, ProtectedList protectedList)
+        : this(platform, config, journal, time, Fixed(protectedList))
+    {
+    }
+
+    /// <summary>정책이 보호 목록을 늘릴 수 있어 매 주기 다시 읽는다.</summary>
+    public Engine(PlatformServices platform, Func<NetSteerConfig> config, Journal journal, TimeProvider time, Func<ProtectedList> protectedList)
     {
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
         _config = config ?? throw new ArgumentNullException(nameof(config));
@@ -77,6 +83,12 @@ public sealed class Engine : IDisposable
     }
 
     public void Dispose() => _gate.Dispose();
+
+    private static Func<ProtectedList> Fixed(ProtectedList list)
+    {
+        ArgumentNullException.ThrowIfNull(list);
+        return () => list;
+    }
 
     /// <summary>마지막 주기 결과. 파이프의 상태 읽기가 쓴다.</summary>
     public CycleResult? LastResult { get; private set; }
@@ -156,7 +168,7 @@ public sealed class Engine : IDisposable
         var config = _config();
         var warnings = new List<Issue>();
         var host = await ResolveDomainsAsync(config, _platform.Host.ReadHost(), warnings, cancellationToken).ConfigureAwait(false);
-        var plan = Planner.Compute(config, host, _protected);
+        var plan = Planner.Compute(config, host, _protected());
         if (!plan.CanApply)
         {
             return new CycleResult(CycleOutcome.Refused, plan, null, string.Join(" / ", plan.Refusals.Select(r => r.Message)))
@@ -229,7 +241,7 @@ public sealed class Engine : IDisposable
             var config = _config();
             var warnings = new List<Issue>();
             var host = await ResolveDomainsAsync(config, _platform.Host.ReadHost(), warnings, cancellationToken).ConfigureAwait(false);
-            var plan = ApplyNrptLock(Planner.Compute(config, host, _protected), warnings);
+            var plan = ApplyNrptLock(Planner.Compute(config, host, _protected()), warnings);
             var stopped = _journal.Data.StoppedRules.ToHashSet(StringComparer.Ordinal);
             plan = plan with
             {

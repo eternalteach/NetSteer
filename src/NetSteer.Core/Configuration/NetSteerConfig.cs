@@ -187,6 +187,9 @@ public sealed record ManagementSettings
 {
     public ManagementMode Mode { get; init; }
 
+    /// <summary>이 PC의 정책 그룹. 서명된 정책 안의 그룹 ID와 같아야 적용한다(설치 때 정한다).</summary>
+    public string? Group { get; init; }
+
     /// <summary>공유 정책 파일 주소(B 방식).</summary>
     public string? PolicyUrl { get; init; }
 

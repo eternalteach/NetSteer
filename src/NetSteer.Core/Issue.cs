@@ -38,6 +38,9 @@ public enum IssueCode
 
     /// <summary>그룹 정책 NRPT가 있어 로컬 NRPT가 쓰이지 않는다.</summary>
     NrptLocked,
+
+    /// <summary>관리 모드인데 확인된 정책이 아직 없어 아무것도 적용하지 않는다.</summary>
+    PolicyNotReceived,
 }
 
 /// <summary>검증·계획·금지 규칙이 내는 한 줄 메시지. Subject는 규칙이나 네트워크 이름.</summary>

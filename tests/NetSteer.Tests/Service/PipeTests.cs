@@ -54,6 +54,19 @@ public sealed class PipeTests : IDisposable
     }
 
     [Fact]
+    public async Task Pause_is_refused_when_the_policy_locks_it()
+    {
+        using var engine = _f.CreateEngine();
+        var dispatcher = new PipeDispatcher(engine, new Diagnostics(_f.Platform.Services()), _audit.Add, pauseAllowed: () => false);
+
+        var pause = await dispatcher.HandleAsync(new PipeRequest(PipeRequestKind.Pause), Admin, CancellationToken.None);
+
+        Assert.False(pause.Ok);
+        Assert.False(engine.Status.Paused);
+        Assert.Contains(_audit, a => a.StartsWith("거부:", StringComparison.Ordinal) && a.Contains("정책", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Preview_and_route_test_change_nothing()
     {
         using var engine = _f.CreateEngine();
