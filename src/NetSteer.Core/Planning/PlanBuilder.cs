@@ -73,10 +73,57 @@ internal sealed class PlanBuilder
             return;
         }
 
-        if (rule.Type == RuleType.Destination && rule.Action == RuleAction.Route)
+        var targets = RuleTargets.Of(rule);
+        switch (rule.Type, rule.Action)
         {
-            PlanDestinationRoute(rule, RuleTargets.Of(rule));
+            case (RuleType.Destination, RuleAction.Route):
+                PlanDestinationRoute(rule, targets);
+                break;
+            case (_, RuleAction.Deny):
+                PlanDeny(rule, targets);
+                break;
+            case (RuleType.App, RuleAction.Route):
+                // 앱 출구 지정은 WFP 드라이버(2단계)가 있어야 한다. 1단계에서는 상태로만 알린다.
+                _warnings.Add(Issue.Warning(IssueCode.DriverRequired, rule.Name, "앱을 특정 망으로 보내려면 앱별 경로 드라이버가 필요합니다. 지금은 차단 규칙만 동작합니다."));
+                _statuses.Add(new RuleStatus(rule.Name, RuleState.DriverRequired, rule.Use, "앱별 경로 드라이버가 필요합니다."));
+                break;
         }
+    }
+
+    /// <summary>"이 망 사용 금지": 그 망 어댑터에서 앱(또는 대역)으로 가는 통신을 영구 방화벽 규칙으로 막는다.</summary>
+    private void PlanDeny(Rule rule, RuleTargets targets)
+    {
+        var match = Connected(rule.Use);
+        if (match is null)
+        {
+            _statuses.Add(new RuleStatus(rule.Name, RuleState.NetworkDown, rule.Use, "그 망이 연결되어 있지 않습니다."));
+            return;
+        }
+
+        var items = rule.Type == RuleType.App
+            ? targets.Apps.Select((app, i) => new FirewallItem(FirewallName(rule, i), app, match.Adapter.Id, [], rule.Name)).ToList()
+            : [new FirewallItem(FirewallName(rule, 0), null, match.Adapter.Id, targets.Prefixes, rule.Name)];
+        if (AddFirewall(rule, items))
+        {
+            _statuses.Add(new RuleStatus(rule.Name, RuleState.Applied, rule.Use, null));
+        }
+    }
+
+    private static string FirewallName(Rule rule, int index) =>
+        index == 0 ? FirewallItem.NamePrefix + rule.Name : $"{FirewallItem.NamePrefix}{rule.Name} #{index + 1}";
+
+    /// <summary>로컬 방화벽 규칙이 그룹 정책으로 막혀 있으면 넣지 않고 상태로 알린다.</summary>
+    private bool AddFirewall(Rule rule, IReadOnlyList<FirewallItem> items)
+    {
+        if (!_host.FirewallLocalRulesApply)
+        {
+            _warnings.Add(Issue.Warning(IssueCode.FirewallLocked, rule.Name, "그룹 정책이 로컬 방화벽 규칙을 막고 있어 차단을 넣지 못했습니다."));
+            _statuses.Add(new RuleStatus(rule.Name, RuleState.NotPossibleByPolicy, null, "회사 정책으로 로컬 방화벽 규칙을 쓸 수 없습니다."));
+            return false;
+        }
+
+        _firewall.AddRange(items);
+        return true;
     }
 
     private void PlanDestinationRoute(Rule rule, RuleTargets targets)
@@ -99,12 +146,12 @@ internal sealed class PlanBuilder
         {
             // 도메인은 막힌 동안에도 그 망의 DNS로만 묻게 둬서 이름이 공용 DNS로 새지 않게 한다.
             AddNrpt(rule, targets.Domains, rule.Use, null);
-            if (targets.Prefixes.Count > 0)
+            if (targets.Prefixes.Count == 0
+                || AddFirewall(rule, [new FirewallItem(FirewallName(rule, 0), null, null, targets.Prefixes, rule.Name)]))
             {
-                _firewall.Add(new FirewallItem(FirewallItem.NamePrefix + rule.Name, null, null, targets.Prefixes, rule.Name));
+                _statuses.Add(new RuleStatus(rule.Name, RuleState.Blocked, null, "사용할 네트워크가 모두 없어 막았습니다."));
             }
 
-            _statuses.Add(new RuleStatus(rule.Name, RuleState.Blocked, null, "사용할 네트워크가 모두 없어 막았습니다."));
             return;
         }
 

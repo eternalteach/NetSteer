@@ -71,4 +71,8 @@ internal static class ExampleHosts
         Ipv4Metric = 1,
         AutomaticMetric = false,
     };
+
+    public static AdapterState Tether() =>
+        Hosts.Wired(Ids.Tether, "172.20.10.2/28", "172.20.10.1", NlaCategory.Public, mac: "02-11-22-33-44-55", description: "Remote NDIS based Internet Sharing Device")
+            with { Luid = 4, Kind = AdapterKind.Mobile };
 }
