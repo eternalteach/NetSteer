@@ -43,3 +43,32 @@ internal static class Hosts
 
     public static HostSnapshot Of(params AdapterState[] adapters) => new() { Adapters = adapters };
 }
+
+internal static class ExampleHosts
+{
+    /// <summary>설계 예시의 장비망 USB 랜(MAC 00-E0-4C-68-12-34).</summary>
+    public static AdapterState Equip() =>
+        Hosts.Wired(Ids.Equip, "192.168.10.5/24", "192.168.10.1", mac: "00-E0-4C-68-12-34", description: "Realtek USB GbE") with { Luid = 3 };
+
+    public static AdapterState CorpOnDomain() =>
+        Hosts.Wired(Ids.Wired, "10.20.3.4/16", "10.20.0.1", NlaCategory.DomainAuthenticated, gatewayMac: null)
+            with { Addresses = [AdapterAddress.Parse("10.20.3.4/16"), AdapterAddress.Parse("fd12:3456::34/64")], Gateways = [IPAddress.Parse("10.20.0.1"), IPAddress.Parse("fd12:3456::1")], DnsServers = [IPAddress.Parse("10.20.0.10")] };
+
+    public static AdapterState CorpLookalike() => CorpOnDomain() with { Category = NlaCategory.Public };
+
+    public static AdapterState HomeWifi() =>
+        Hosts.Wifi(Ids.Wifi, "HOME-5G", "192.168.0.20/24", "192.168.0.1", "2001:db8:1::20/64", "fe80::1");
+
+    public static AdapterState Vpn() => new()
+    {
+        Id = Ids.VpnGuid,
+        Luid = 5,
+        Description = "Contoso VPN Adapter",
+        Kind = AdapterKind.Vpn,
+        IsUp = true,
+        Addresses = [AdapterAddress.Parse("10.99.0.7/32")],
+        Category = NlaCategory.DomainAuthenticated,
+        Ipv4Metric = 1,
+        AutomaticMetric = false,
+    };
+}

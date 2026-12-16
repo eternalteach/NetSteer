@@ -70,6 +70,11 @@ public static class NetworkMatcher
     private static bool IsStrong(NetworkProfile network, AdapterState adapter)
     {
         var m = network.Match;
+        if (network.Kind == NetworkKind.Vpn && adapter.Kind == AdapterKind.Vpn)
+        {
+            return true;   // VPN 클라이언트가 인증을 마친 뒤에 만드는 터널 어댑터
+        }
+
         return m.Trust switch
         {
             MatchTrust.DomainAuthenticated => adapter.Category == NlaCategory.DomainAuthenticated,
