@@ -413,3 +413,206 @@ Windows CI(`windows-latest`)
 - 화면을 실제로 띄워 보는 것(배치, 글꼴, 고해상도 화면, 트레이 알림)과 일반 사용자 계정에서의 동작은 Windows PC에서 확인해야 한다.
 - TPM 키 만들기와 서명은 TPM이 있는 PC에서만 확인된다. GitHub의 Windows 실행기에 TPM이 없으면 CI에서도 확인하지 못한다. TPM 키에 PIN을 걸지 여부와 그 화면도 실제 PC에서 본다.
 - 수동 적용 모드는 관리자 권한과 실제 망 변경이 필요해 Windows PC에서 확인해야 한다.
+
+## 4단계(중앙 관리 서버와 웹 화면) 계획 문서
+
+### 1. 기능 개요
+
+관리 모드 PC들의 상태를 모으고, 그룹 정책과 원격 명령을 나눠 주는 서버(`NetSteer.Server`)와, PC 서비스 안에서 그 서버에 접속하는 에이전트를 만든다. 서버는 서명하지 않는다. 정책과 명령은 3단계의 `netsteer-policy`(관리자 PC의 TPM 키)로 서명해 올리고, 서버는 서명을 확인한 뒤 PC에 그대로 전달한다. PC는 1단계의 `SignatureVerifier`로 다시 확인한다.
+
+서버는 ASP.NET Core(.NET 10) 프로그램 하나에 두 개의 포트를 연다.
+
+- 에이전트 API 포트: 상호 TLS. 등록 요청만 장치 인증서 없이 받고, 나머지는 장치 인증서가 있어야 한다.
+- 관리 화면 포트: Blazor 웹 화면. 관리자 대역에서만 받고, 계정 + TOTP로 로그인한다.
+
+에이전트(`NetSteer.Service` 안)는 1분마다 상태를 보내고, 응답으로 새 정책과 대기 중인 명령을 받는다. 받은 정책은 2단계의 정책 적용 순서(서명·그룹·버전 확인 → 스냅샷 → 적용 → 점검 → 실패 시 복원)를 그대로 거치고, 명령은 서명·대상·기한·재사용 여부를 확인한 뒤 실행한다. 서버에 닿지 못하면 마지막 정책으로 계속 동작한다.
+
+단계 안의 작업은 3단계처럼 PR 하나에 커밋을 나눠 올린다: (가) 데이터와 에이전트 API, (나) PC 쪽 에이전트, (다) 로그인과 감사 기록, (라) 웹 화면, (마) 컨테이너와 Windows 서비스 설치본.
+
+### 2. 인터페이스 설계
+
+새 프로젝트
+
+| 프로젝트 | 대상 | 내용 |
+| --- | --- | --- |
+| `NetSteer.Server` | net10.0, ASP.NET Core | 에이전트 API, Blazor 웹 화면, EF Core + SQLite, Identity + TOTP, 감사 기록, 정리 작업 |
+| `NetSteer.Server.Tests` | net10.0 | API 통합 테스트(`WebApplicationFactory`, 메모리 안 SQLite), 화면 뒤 판단 테스트 |
+
+새로 쓰는 패키지(모두 Microsoft 공식 또는 널리 쓰는 것): `Microsoft.AspNetCore.Identity.EntityFrameworkCore`, `Microsoft.EntityFrameworkCore.Sqlite`, `Microsoft.EntityFrameworkCore.Design`(마이그레이션 생성용), `Microsoft.Extensions.Hosting.WindowsServices`, 테스트용 `Microsoft.AspNetCore.Mvc.Testing`, `bunit`(Blazor 화면 시험).
+
+데이터(EF Core, SQLite 파일 하나)
+
+```csharp
+Group            (Id, Name, Description)
+Device           (Id: Guid, GroupId, Name, State: Pending|Approved|Revoked, EnrolledAt, ApprovedBy, LastSeenAt,
+                  CertificateSerial, CertificateExpiresAt, PublicKeySpki, Pilot: bool)
+DeviceStatus     (DeviceId, ReceivedAt, Report: StatusReport JSON)      // 바뀐 보고만 새 줄로. 90일 뒤 삭제
+EnrollmentToken  (Id, GroupId, Hash, ExpiresAt, UsesLeft, CreatedBy, RevokedAt)   // 토큰 원문은 저장하지 않음
+SigningKey       (KeyId, Name, PublicKeySpki, AddedBy, RevokedAt)        // 관리자 PC의 정책 서명 공개 키(최소 2개)
+PolicyDraft      (GroupId, Version, Body: PolicyDocument JSON, PreparedBy, PreparedAt)   // [배포 준비]가 만든 서명할 내용
+PolicyRelease    (GroupId, Version, Envelope JSON, KeyId, Stage: Pilot|All, DeployedBy, DeployedAt)
+PendingCommand   (CommandId, Envelope JSON, ExpiresAt, CreatedBy)  + PendingCommandTarget(CommandId, DeviceId, DeliveredAt, Result)
+AuditEntry       (Id, At, User, Action, Target, Detail)            // 정책 변경, 배포, 명령, 로그인, 사용자·토큰·키 관리
+Identity 표       (사용자, 역할 Admin|Viewer, TOTP 비밀은 Data Protection으로 암호화, 복구 코드는 해시)
+```
+
+에이전트 API(`/agent/v1`, JSON은 `AgentJson` 규칙)
+
+```
+POST /agent/v1/enroll           장치 인증서 없이. { token, deviceName, csr }  → { deviceId, state: Pending }
+                                 CSR은 PC가 만든 키로 서명돼 있어 키를 가진 쪽만 낼 수 있다. 토큰 사용 횟수를 줄인다
+POST /agent/v1/enroll/status    장치 인증서 없이. { deviceId, nonce, signature(같은 키로 nonce 서명) }
+                                 → Pending | Approved + 장치 인증서(PEM, 1년) | Rejected
+POST /agent/v1/checkin          상호 TLS. StatusReport → CheckInResponse(새 정책 봉투, 명령 봉투들, NextCheckInSeconds=60)
+POST /agent/v1/renew            상호 TLS. 만료 30일 전부터. 새 CSR → 새 인증서. 이전 인증서는 새 것이 처음 쓰일 때 폐기
+```
+
+모든 상호 TLS 요청은 인증서의 장치 id와 일련번호를 데이터베이스와 맞춰 보고, 폐기됐거나 승인 전이면 401을 돌려준다(설계의 "접속할 때마다 폐기 여부 확인"). 서버는 체크인 응답에 새 정책을 넣을 때 그 PC의 정책 버전보다 높은 배포본만 넣는다.
+
+서버 쪽 핵심 클래스
+
+```csharp
+public sealed class DeviceCertificateAuthority   // 장치 인증서 발급·갱신. 열린 질문 3
+public sealed class EnrollmentService            // 토큰 확인(해시 비교, 기한, 횟수), 대기 PC 만들기, 승인·거절·폐기
+public sealed class CheckInService               // 상태 저장(바뀐 것만), 내려줄 정책·명령 고르기, 명령 결과 기록
+public sealed class PolicyReleaseService         // 배포 준비 → 서명본 올리기 확인 → 시범 배포 → 전체 배포. 열린 질문 1
+public sealed class CommandService               // 서명된 명령 올리기 확인(키, 그룹, 대상 PC가 그 그룹인지, 기한) → 대기열
+public sealed class StepUpVerifier               // 중요한 작업 직전 TOTP 다시 받기. 열린 질문 4
+public sealed class AuditLog
+public sealed class RetentionJob                 // 하루 한 번 90일 지난 상태 기록 삭제
+public sealed class AdminNetworkFilter           // 관리 화면 포트에서 관리자 대역 밖 요청 거부
+```
+
+서버가 올라온 서명본을 받는 조건
+
+- 정책: 등록된 서명 키이고 폐기되지 않았다. 봉투의 본문이 [배포 준비] 때 만든 내용과 바이트 단위로 같다(그룹, 버전, 본문). 그 그룹의 마지막 배포 버전보다 높다.
+- 명령: 등록된 서명 키, 그룹과 대상 PC가 실제로 그 그룹의 승인된 PC, 기한이 남았고 24시간 이하, 같은 명령 id가 처음.
+- 웹 화면은 서명할 내용과 함께 그대로 실행할 `netsteer-policy sign ...` / `sign-command ...` 명령줄을 보여준다. 서명 키 폐기는 웹에서 하고, 남은 키로 서명한 "키 교체" 정책(`RevokedKeyIds`)을 바로 배포 준비한다.
+
+설정(`appsettings.json`)
+
+```json
+{
+  "NetSteer": {
+    "Database": "data/netsteer.db",
+    "AgentApi":   { "Port": 8443, "Certificate": "server.pfx" },
+    "AdminSite":  { "Port": 9443, "Certificate": "server.pfx", "AllowedRanges": [] },
+    "CheckInSeconds": 60,
+    "StatusRetentionDays": 90,
+    "IdleLogoutMinutes": 30
+  }
+}
+```
+
+`AllowedRanges`가 비어 있으면 관리 화면은 서버 자신(localhost)에서만 열린다. 서버 TLS 인증서를 주지 않으면 처음 시작할 때 자체 서명 인증서를 만들고 그 공개 키 지문을 로그와 화면에 보여준다. MSI에는 이 지문(또는 사내 CA)을 넣는다.
+
+웹 화면(Blazor, 대화형 서버 렌더링)
+
+| 화면 | 이번 단계 구현 |
+| --- | --- |
+| 대시보드 | 전체 PC, 최근 5분 안 접속, 오류·충돌 PC, 진행 중 배포 |
+| PC 목록 | 그룹, 마지막 접속, 정책 버전, 대표망, 적용 결과, 드라이버 상태로 거르기와 정렬 |
+| PC 상세 | 어댑터 종류와 일치한 망, 규칙 상태, 적용 이력, 진단, 명령 3가지(명령 준비 → 서명본 올리기) |
+| 그룹과 정책 | 3단계 `RuleEditor`·`NetworkEditor`의 검사를 그대로 써서 편집, `PolicyComparer` 미리보기, 배포 준비, 서명본 올리기, 시범 → 전체 배포 |
+| 등록 | 토큰 만들기(원문은 한 번만 보여줌)와 폐기, 대기 PC 승인·거절, PC 폐기, 서명 키 등록·폐기 |
+| 감사 기록 | 기간·사용자·종류로 거르기 |
+| 사용자 | 관리자·보기 전용 계정 만들기, 잠금 해제, 비활성화 |
+
+웹 보호: 쿠키 HttpOnly·Secure·SameSite=Strict, 위조 방지 토큰, 30분 유휴 로그아웃, 5회 실패 시 15분 잠금, 보기 전용 역할은 쓰는 작업 버튼이 없고 서버에서도 거부.
+
+PC 쪽 에이전트(`NetSteer.Service`, 더하는 것)
+
+```csharp
+public interface IDeviceIdentity                 // NetSteer.Platform. Windows: 로컬 컴퓨터 인증서 저장소, 내보내기 불가 키(CNG)
+{
+    DeviceKey CreateKey();                       // 키 쌍 만들기, CSR 만들기
+    void StoreCertificate(X509Certificate2 cert);
+    X509Certificate2? Current { get; }
+}
+public sealed class ServerConnection             // HttpClient + 클라이언트 인증서, 서버 확인(지문 고정 또는 사내 CA)
+public sealed class EnrollmentClient             // 토큰으로 등록 요청 → 승인될 때까지 1분마다 상태 확인 → 인증서 저장
+public sealed class AgentLoop                    // 1분마다: StatusReport 만들기(Wi-Fi 이름·IP 없음) → checkin → 정책은 PolicyFetcher 경로로,
+                                                 // 명령은 CommandRunner로. 실패하면 마지막 정책 유지, 다음 번에 밀린 결과 보냄
+public sealed class CommandRunner                // VerifyCommand + 이 PC가 대상인지 + 이미 실행한 id인지(executed-commands.json, 30일 보관)
+                                                 // Reapply → Engine 다시 적용, Diagnose → 환경 진단, ResetToDefaults → 기본값 복원
+public sealed class CertificateRenewer           // 만료 30일 전부터 갱신
+```
+
+서버 설정(`ServiceSettings`에 더함): 서버 주소, 서버 확인 값(공개 키 지문 또는 사내 CA 인증서), 등록 토큰(처음 등록 뒤 지움). 설치는 5단계 MSI가 채우고, 이번 단계는 설정 파일에서 읽는다.
+
+배포 형태: `Dockerfile`(Linux 컨테이너, 데이터 폴더를 볼륨으로)과 Windows 서비스(`UseWindowsService`) 둘 다. Windows 서비스 설치본(MSI)은 5단계.
+
+### 3. 테스트 범위
+
+등록과 인증(통합 테스트, 메모리 안 SQLite, 테스트용 인증서)
+
+- [MUST] 유효한 토큰으로 등록하면 대기 PC가 생기고 토큰 사용 횟수가 준다. 기한 지난 토큰, 횟수 다 쓴 토큰, 폐기된 토큰은 거부한다
+- [MUST] 토큰 원문은 데이터베이스와 로그 어디에도 남지 않는다(해시만)
+- [MUST] 승인 전에는 등록 상태 확인이 Pending이고, 같은 키로 서명한 nonce가 아니면 상태를 알려주지 않는다
+- [MUST] 승인하면 장치 id가 들어간 1년짜리 인증서가 나오고, 그 인증서로 체크인할 수 있다
+- [MUST] 폐기한 PC의 인증서, 다른 CA의 인증서, 인증서 없는 요청은 체크인에서 401
+- [MUST] 갱신하면 새 인증서가 나오고, 새 인증서가 처음 쓰인 뒤 이전 인증서는 거부된다
+
+체크인
+
+- [MUST] 상태 보고가 저장되고, 같은 내용이면 새 줄을 만들지 않는다. 마지막 접속 시각은 매번 바뀐다
+- [MUST] 서버는 보고에 원래 Wi-Fi 이름이나 IP가 없음을 전제로 저장하고, 상태 기록은 90일이 지나면 정리 작업이 지운다
+- [MUST] PC의 정책 버전보다 높은 배포본이 있으면 응답에 들어가고, 같으면 들어가지 않는다
+- [MUST] 시범 배포 중에는 시범 PC만 새 정책을 받는다
+- [MUST] 대기 명령은 대상 PC에만, 한 번만 내려가고, 기한이 지나면 내려가지 않는다. 다음 체크인의 결과가 명령 이력에 남는다
+
+정책과 명령 올리기
+
+- [MUST] [배포 준비]가 그룹·버전(마지막+1)·본문을 만들고, 그 내용을 등록된 키로 서명한 봉투만 받는다
+- [MUST] 본문이 준비한 내용과 다르거나, 등록되지 않았거나 폐기된 키이거나, 버전이 낮으면 거부한다
+- [MUST] 서명 키를 폐기하면 그 키로 서명한 새 봉투를 받지 않고, "키 교체" 정책이 배포 준비된다
+- [MUST] 명령은 대상 PC가 그 그룹의 승인된 PC가 아니거나, 기한이 지났거나, 24시간을 넘거나, 같은 id가 이미 있으면 거부한다
+- [MUST] 서버 코드 어디에도 정책·명령 서명 함수가 없다(서버 어셈블리가 서명용 개인 키를 받는 API를 쓰지 않음을 확인하는 테스트)
+
+로그인과 웹 보호
+
+- [MUST] 비밀번호 + TOTP로만 로그인되고, 5회 틀리면 잠긴다. 복구 코드는 한 번만 쓸 수 있다
+- [MUST] 첫 관리자 설정 화면은 계정이 생긴 뒤 다시 열리지 않는다(열린 질문 2)
+- [MUST] 배포, 여러 PC 명령, 토큰 만들기, 사용자 관리, 서명 키 관리는 TOTP를 다시 받아야 하고, 이미 쓴 코드는 다시 받지 않는다
+- [MUST] 보기 전용 계정의 쓰는 요청은 서버에서 거부한다
+- [MUST] 관리 화면 포트는 허용 대역 밖 요청을 거부하고, 에이전트 API 포트는 관리 화면을 내주지 않는다
+- [MUST] 쿠키 속성(HttpOnly, Secure, SameSite=Strict)과 위조 방지 토큰이 붙고, 30분 유휴 뒤 로그아웃된다
+- [MUST] 정책 변경, 배포, 명령, 로그인 성공·실패, 사용자·토큰·키 관리가 감사 기록에 남는다
+
+PC 쪽 에이전트(가짜 서버와 가짜 IDeviceIdentity, Linux)
+
+- [MUST] 토큰으로 등록하고 승인될 때까지 기다린 뒤 인증서를 저장한다. 서버 지문이 다르면 접속하지 않는다
+- [MUST] 1분마다 체크인하고, 보내는 보고에 Wi-Fi 이름과 IP 주소가 없다
+- [MUST] 받은 정책은 2단계 정책 경로(서명, 그룹, 버전, 적용과 복원)를 거치고 결과를 다음 보고에 넣는다
+- [MUST] 명령은 서명, 대상, 기한, 재사용을 확인한 뒤에만 실행하고, 데이터베이스에 직접 넣은 듯한 서명 없는 명령은 거부한다
+- [MUST] 서버에 닿지 못하면 마지막 정책을 유지하고, 다시 닿으면 밀린 명령 결과를 보낸다
+- [MUST] 만료 30일 전부터 인증서를 갱신한다
+- [MUST] 서버 → 에이전트 끝까지: 실제 Kestrel(상호 TLS, 테스트 인증서)에 실제 에이전트가 등록 → 승인 → 체크인 → 정책 받기까지 오간다
+
+웹 화면(bUnit, 화면 뒤 판단)
+
+- [MUST] PC 목록 거르기와 정렬, 대시보드 숫자
+- [MUST] 정책 편집이 3단계와 같은 입력 검사를 쓰고, 미리보기가 `PolicyComparer` 요약을 보여준다
+- [MUST] 토큰 원문은 만든 직후 한 번만 보인다
+- [OPTIONAL] 각 페이지가 오류 없이 그려지는지(bUnit 렌더 시험)
+
+빌드와 배포
+
+- [MUST] Linux·Windows CI에서 서버와 서버 테스트 빌드
+- [OPTIONAL] Linux CI에서 `docker build`로 컨테이너 이미지가 만들어지는지
+
+### 4. 열린 질문
+
+1. **시범 배포는 같은 그룹 안의 시범 PC로(설계 보완)**: 설계는 "시험 그룹에 먼저 배포한 뒤 전체 배포"라고 하지만, 서명된 정책 안에 그룹 ID가 있어서 다른 그룹(시험 그룹)에 주려면 같은 정책에 한 번 더 서명해야 한다. 그래서 그룹 안에서 PC 몇 대를 "시범 PC"로 표시해 두고, 서버가 같은 서명본을 시범 PC에 먼저, [전체 배포]를 누르면 나머지에 주는 것을 추천한다. 서명은 한 번이고 PC 쪽 확인은 그대로다.
+2. **첫 관리자 설정 화면은 설치 코드가 있어야 열림(설계 보완)**: 설계는 첫 관리자를 설치 때 만들고 그 화면이 한 번 뒤 닫힌다고 정한다. 서버가 처음 뜬 뒤 누군가 먼저 그 화면에 들어오는 것을 막으려고, 서버가 처음 시작할 때 일회용 설치 코드를 서버 콘솔(로그)에 한 번 보여주고, 첫 설정 화면은 그 코드를 넣어야 계정을 만들게 하는 것을 추천한다. 관리 화면이 기본으로 localhost에서만 열리는 것과 함께 막는다.
+3. **장치 인증서는 서버 자체 CA로 발급(설계 보완)**: 설계는 서버가 PC 인증서를 발급한다고만 정한다. 서버 안에 장치 인증서 전용 CA 키를 두고(Data Protection으로 암호화해 저장) 발급하는 것을 추천한다. 이 CA 키가 새어도 할 수 있는 일은 "등록된 PC인 척 접속"뿐이고, 정책과 명령은 관리자 PC의 TPM 서명이 있어야 해서 위조할 수 없다. 회사에 AD CS 같은 사내 CA가 있으면 나중에 그쪽 발급으로 바꿀 수 있게 발급 부분을 인터페이스로 둔다. 서버 자신의 TLS 인증서(PC가 확인하는 쪽)는 이 CA와 따로다.
+4. **2단계 인증 다시 받기는 작업마다 새 코드(설계 보완)**: 배포, 여러 PC 명령, 토큰 만들기, 사용자·서명 키 관리 직전에 매번 TOTP 코드를 받고, 같은 30초 구간의 코드는 한 번만 받는다. "몇 분 동안은 다시 묻지 않음" 같은 유예는 두지 않는 것을 추천한다. 이런 작업은 자주 하지 않아서 불편이 작다.
+
+그 밖에 정한 값: 체크인 60초(응답의 `NextCheckInSeconds`, 기본값을 900에서 60으로 바꿈), 에이전트 API 8443·관리 화면 9443 포트, 로그인 5회 실패 시 15분 잠금, 인증서 갱신은 만료 30일 전, 실행한 명령 id는 PC에 30일 보관, 감사 기록은 자동으로 지우지 않음(설계가 90일 삭제를 정한 것은 상태 기록뿐), 대화형 서버 렌더링(Blazor Server). Intune이나 그룹 정책이 있는지는 5단계 설치 때 확인한다.
+
+### 5. 이 환경에서 확인할 수 없는 것
+
+- PC 쪽 키를 Windows 인증서 저장소에 내보내기 불가로 만들고 그 키로 상호 TLS 접속하는 것은 Windows에서만 확인된다. Linux 테스트는 메모리 안 키를 쓰고, Windows CI에서 실제 저장소 시험을 넣되 관리자 권한이 필요하면 건너뛰고 이유를 남긴다.
+- 웹 화면을 실제 브라우저로 보는 것(배치, 글꼴)과 휴대폰 인증 앱으로 TOTP를 등록하는 것. 테스트는 코드를 계산해 넣는다.
+- 사내 서버에서 Windows 서비스로 설치해 돌리는 것, 사내망·VPN을 거친 실제 PC 수백 대의 부하.
+- 컨테이너 이미지는 여기서 빌드해 볼 수 있지만, 회사 서버에서 인증서와 데이터 볼륨을 붙여 띄우는 것은 확인하지 못한다.
