@@ -26,6 +26,18 @@ public enum IssueCode
     PausedForVpn,
     BlockedByVpnPolicy,
     AppRouteConflict,
+
+    /// <summary>다른 프로그램(대개 VPN)이 NetSteer 경로를 3회 연속 지워 그 규칙을 멈췄다.</summary>
+    RouteFight,
+
+    /// <summary>지금 원격 접속이 쓰는 경로라 자동 재적용에서 건너뛰었다.</summary>
+    RemoteSessionProtected,
+
+    /// <summary>도메인 이름 풀이에 실패해 /32 경로 없이 NRPT만 적용했다.</summary>
+    ResolveFailed,
+
+    /// <summary>그룹 정책 NRPT가 있어 로컬 NRPT가 쓰이지 않는다.</summary>
+    NrptLocked,
 }
 
 /// <summary>검증·계획·금지 규칙이 내는 한 줄 메시지. Subject는 규칙이나 네트워크 이름.</summary>

@@ -2,6 +2,8 @@
   <Folder Name="/src/">
     <Project Path="src/NetSteer.Contracts/NetSteer.Contracts.csproj" />
     <Project Path="src/NetSteer.Core/NetSteer.Core.csproj" />
+    <Project Path="src/NetSteer.Platform/NetSteer.Platform.csproj" />
+    <Project Path="src/NetSteer.Service/NetSteer.Service.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/NetSteer.Tests/NetSteer.Tests.csproj" />
