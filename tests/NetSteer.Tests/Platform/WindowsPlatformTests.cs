@@ -160,6 +160,28 @@ public class WindowsPlatformTests
         Assert.True(best.Metric > 0);
     }
 
+    [TpmFact]
+    public void Tpm_key_signs_a_policy_the_device_accepts_and_cannot_be_exported()
+    {
+        var store = new TpmSigningKeyStore();
+        var name = "ci-" + Guid.NewGuid().ToString("N")[..12];
+        var info = store.Create(name);
+        try
+        {
+            using var key = store.Open(name);
+            var envelope = NetSteer.Contracts.Signing.EnvelopeSigner.Sign(new NetSteer.Contracts.Signing.PolicyDocument { Group = "ci", Version = 1, Settings = EngineFixture.LabConfig() }, key);
+            var trusted = new NetSteer.Contracts.Signing.TrustedKeys([NetSteer.Contracts.Signing.TrustedKey.FromSpki(info.PublicKeySpki)], []);
+
+            Assert.True(NetSteer.Contracts.Signing.SignatureVerifier.VerifyPolicy(envelope, trusted, "ci", 0).Ok);
+            Assert.Throws<System.Security.Cryptography.CryptographicException>(() => key.ExportParameters(includePrivateParameters: true));
+            Assert.Throws<InvalidOperationException>(() => store.Create(name));
+        }
+        finally
+        {
+            TpmSigningKeyStore.Delete(name);
+        }
+    }
+
     [WindowsFact]
     public void Remote_sessions_can_be_listed()
     {

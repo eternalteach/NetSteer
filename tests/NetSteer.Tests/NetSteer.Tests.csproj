@@ -22,5 +22,6 @@
     <ProjectReference Include="..\..\src\NetSteer.Contracts\NetSteer.Contracts.csproj" />
     <ProjectReference Include="..\..\src\NetSteer.Platform\NetSteer.Platform.csproj" />
     <ProjectReference Include="..\..\src\NetSteer.Service\NetSteer.Service.csproj" />
+    <ProjectReference Include="..\..\src\NetSteer.PolicyTool\NetSteer.PolicyTool.csproj" />
   </ItemGroup>
 </Project>
