@@ -39,6 +39,50 @@ jobs:
       - run: dotnet build NetSteer.slnx --no-restore -c Release
       - run: dotnet test NetSteer.slnx --no-build -c Release --blame-hang-timeout 2m --logger "console;verbosity=normal"
 
+  installer:
+    name: 설치 파일 (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: PowerShell 스크립트 문법 검사
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($file in Get-ChildItem -Path tools, installer -Recurse -Filter *.ps1) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors) | Out-Null
+            foreach ($e in @($errors)) {
+              if ($e) { $failed = $true; Write-Host "::error file=$($file.Name),line=$($e.Extent.StartLineNumber)::$($e.Message)" }
+            }
+          }
+          if ($failed) { exit 1 }
+      - name: 복구 스크립트 미리 보기(-WhatIf, PowerShell 7)
+        shell: pwsh
+        run: ./tools/Reset-NetSteer.ps1 -WhatIf
+      - name: 복구 스크립트 미리 보기(-WhatIf, Windows PowerShell 5.1)
+        shell: powershell
+        run: ./tools/Reset-NetSteer.ps1 -WhatIf
+      - name: MSI 만들기
+        shell: pwsh
+        run: ./installer/build.ps1 -Version "0.5.${{ github.run_number }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netsteer-msi
+          path: artifacts/msi/*.msi
+          if-no-files-found: error
+      - name: MSI 확인(숨김 속성, 무인 설치와 제거)
+        shell: pwsh
+        run: ./installer/Test-Installer.ps1 -MsiFolder artifacts/msi -Install
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: msi-logs
+          path: artifacts/logs/
+
   server-image:
     name: 서버 컨테이너 이미지 (Linux)
     runs-on: ubuntu-latest

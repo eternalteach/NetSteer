@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  NetSteer PC 설치 파일.
+  순서: 파일 복사 → 서비스 등록 → NetSteer.Service.exe setup(SYSTEM, 설치 값은 표준 입력으로) → 서비스 시작.
+  제거: 서비스 중지 → NetSteer.Service.exe uninstall(기본값 복원 뒤 데이터 삭제) → 서비스 삭제 → 파일 삭제.
+  설치 값을 주지 않은 속성은 "그대로 둠"이다(업그레이드·재설치 때 기존 설정 유지).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="NetSteer"
+           Manufacturer="NetSteer"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="A8BBAB49-79F8-4DB1-88B2-C0E196732782"
+           Scope="perMachine"
+           Language="1042"
+           Codepage="949"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <MajorUpgrade DowngradeErrorMessage="더 새 버전의 NetSteer가 이미 설치되어 있습니다." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Launch Condition="VersionNT64 AND VersionNT &gt;= 603" Message="NetSteer는 64비트 Windows 10 이상에 설치합니다." />
+
+    <Icon Id="NetSteer.exe" SourceFile="$(var.PublishDir)NetSteer.exe" />
+    <Property Id="ARPPRODUCTICON" Value="NetSteer.exe" />
+
+    <!-- 설치 값(속성). Secure: 무인 설치 명령줄 값이 실행 단계까지 넘어가게. -->
+    <Property Id="MODE" Secure="yes" />
+    <Property Id="GROUP" Secure="yes" />
+    <Property Id="SERVER_URL" Secure="yes" />
+    <Property Id="SERVER_PIN" Secure="yes" />
+    <Property Id="SERVER_CA" Secure="yes" />
+    <Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="POLICY_URL" Secure="yes" />
+    <Property Id="POLICY_KEYS" Secure="yes" />
+    <Property Id="PROTECTED_FILE" Secure="yes" />
+    <Property Id="OPERATORS" Secure="yes" />
+    <Property Id="INSTALL_DRIVER" Secure="yes" />
+    <Property Id="KEEP_SETTINGS" Secure="yes" />
+
+    <!-- 사용자 지정 작업이 읽는 값. RunSetup에는 등록 토큰이 들어가므로 기록에 남기지 않는다. -->
+    <Property Id="NETSTEER_SETUP_PROPERTIES" Value="MODE;GROUP;SERVER_URL;SERVER_PIN;SERVER_CA;ENROLL_TOKEN;POLICY_URL;POLICY_KEYS;PROTECTED_FILE;OPERATORS;INSTALL_DRIVER" />
+    <Property Id="NETSTEER_UNINSTALL_ARGS" Value="uninstall" />
+    <Property Id="RunSetup" Hidden="yes" />
+    <SetProperty Id="NETSTEER_EXE" Value="[INSTALLFOLDER]NetSteer.Service.exe" After="CostFinalize" Sequence="execute" />
+    <SetProperty Id="NETSTEER_UNINSTALL_ARGS" Value="uninstall --keep-settings" After="CostFinalize" Sequence="execute" Condition="KEEP_SETTINGS = &quot;1&quot;" />
+
+    <!-- 트레이 자동 시작: 주지 않으면 지난번 값, 처음이면 1 -->
+    <Property Id="SAVED_TRAY_AUTOSTART">
+      <RegistrySearch Id="SavedTrayAutostart" Root="HKLM" Key="SOFTWARE\NetSteer" Name="TrayAutostart" Type="raw" />
+    </Property>
+    <Property Id="TRAY_AUTOSTART" Secure="yes" />
+    <SetProperty Action="SetTrayFromSaved" Id="TRAY_AUTOSTART" Value="[SAVED_TRAY_AUTOSTART]" After="AppSearch" Condition="NOT TRAY_AUTOSTART AND SAVED_TRAY_AUTOSTART" />
+    <SetProperty Action="SetTrayDefault" Id="TRAY_AUTOSTART" Value="1" After="SetTrayFromSaved" Condition="NOT TRAY_AUTOSTART" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="NetSteer" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProgramFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.PublishDir)**">
+        <Exclude Files="$(var.PublishDir)NetSteer.Service.exe" />
+        <Exclude Files="$(var.PublishDir)NetSteer.exe" />
+        <Exclude Files="$(var.PublishDir)**\*.pdb" />
+      </Files>
+
+      <Component Id="ServiceExe">
+        <File Id="ServiceExe" Source="$(var.PublishDir)NetSteer.Service.exe" KeyPath="yes" />
+        <ServiceInstall Id="NetSteerService"
+                        Name="NetSteer"
+                        DisplayName="NetSteer"
+                        Description="네트워크 경로, 이름 해석(NRPT), 방화벽 규칙을 정책대로 맞춥니다."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="LocalSystem"
+                        Vital="yes">
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="restart"
+                              RestartServiceDelayInSeconds="60"
+                              ResetPeriodInDays="1" />
+        </ServiceInstall>
+        <ServiceControl Id="NetSteerServiceControl" Name="NetSteer" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+
+      <Component Id="AppExe">
+        <File Id="AppExe" Source="$(var.PublishDir)NetSteer.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="NetSteer" Description="네트워크 경로 설정" WorkingDirectory="INSTALLFOLDER" Icon="NetSteer.exe" Advertise="yes" />
+        </File>
+      </Component>
+
+      <Component Id="TrayAutostart" Condition="TRAY_AUTOSTART = &quot;1&quot;">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="NetSteer" Type="string" Value="&quot;[INSTALLFOLDER]NetSteer.exe&quot; --tray" KeyPath="yes" />
+      </Component>
+
+      <Component Id="InstallSettings">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\NetSteer" Name="TrayAutostart" Type="string" Value="[TRAY_AUTOSTART]" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="NetSteer" Level="1">
+      <ComponentGroupRef Id="ProgramFiles" />
+    </Feature>
+
+    <Binary Id="SetupActions" SourceFile="$(var.SetupActions.TargetDir)SetupActions.CA.dll" />
+    <CustomAction Id="PrepareRun" BinaryRef="SetupActions" DllEntry="PrepareRun" Execute="immediate" Return="check" />
+    <CustomAction Id="RunSetup" BinaryRef="SetupActions" DllEntry="RunTool" Execute="deferred" Impersonate="no" HideTarget="yes" Return="check" />
+    <!-- 복원이 실패해도 제거는 계속한다. 이때 서비스는 데이터를 남기고 복구 스크립트 위치를 알려 준다. -->
+    <CustomAction Id="RunUninstall" BinaryRef="SetupActions" DllEntry="RunTool" Execute="deferred" Impersonate="no" HideTarget="yes" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="PrepareRun" After="InstallInitialize" />
+      <Custom Action="RunUninstall" After="StopServices" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RunSetup" Before="StartServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

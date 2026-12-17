@@ -1,0 +1,6 @@
+<Project>
+  <!-- 설치 파일 프로젝트는 저장소 루트의 Directory.Build.props(net10.0)를 쓰지 않는다. Windows에서만 빌드한다(installer/build.ps1). -->
+  <PropertyGroup>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>
