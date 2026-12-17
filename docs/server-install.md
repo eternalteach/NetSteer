@@ -34,31 +34,34 @@ docker logs netsteer   # 설치 코드와 서버 확인 값
 - `ServerNames`는 PC가 접속할 이름입니다. 자체 서명 인증서에 들어갑니다.
 - Linux에는 Windows DPAPI가 없어 Data Protection 키가 볼륨에 암호화 없이 저장됩니다(로그에 경고가 나옵니다). 볼륨 접근을 서버 관리자로 제한하세요.
 
-## Windows 서비스
+## Windows 서버(MSI)
+
+`NetSteer.Server-<버전>.msi`를 관리자 권한으로 설치합니다. .NET 런타임이 들어 있습니다. 서비스 `NetSteer.Server`(자동 시작, SYSTEM)를 등록하고, 설치 값으로 `appsettings.Production.json`을 쓰고, 방화벽 규칙을 만든 뒤 서비스를 시작합니다.
 
 ```
-dotnet publish src/NetSteer.Server/NetSteer.Server.csproj -c Release -r win-x64 --self-contained false -o C:\NetSteer\Server
+msiexec /i NetSteer.Server-0.5.12.msi /qn /l*v netsteer-server.log ^
+  SERVER_NAMES=netsteer.corp.example ADMIN_RANGES=10.1.0.0/24
 ```
 
-`C:\NetSteer\Server\appsettings.json`에서 데이터 폴더와 관리 화면 대역을 정합니다.
+| 속성 | 뜻 |
+| --- | --- |
+| `DATA_DIR` | 데이터 폴더(전체 경로). 기본 `C:\ProgramData\NetSteer\Server` |
+| `SERVER_NAMES` | PC가 접속할 이름. 여러 개는 `;`로. 자체 서명 인증서에 들어갑니다 |
+| `ADMIN_RANGES` | 관리 화면에 들어올 대역(`10.1.0.0/24`). 여러 개는 `;`로. 비우면 서버 자신에서만 |
+| `CERT_FILE`, `CERT_PASSWORD` | 회사 인증서(PFX)를 쓸 때. 데이터 폴더에 복사합니다. 비밀번호는 설치 기록에 남지 않습니다 |
 
-```json
-"NetSteer": {
-  "DataDirectory": "C:\\ProgramData\\NetSteer\\Server",
-  "ServerNames": [ "netsteer.corp.example" ],
-  "AdminSite": { "Port": 9443, "AllowedRanges": [ "10.1.0.0/24" ] }
-}
-```
-
-관리자 권한 PowerShell에서 서비스로 등록하고 시작합니다.
-
-```
-New-Service -Name NetSteer.Server -BinaryPathName "C:\NetSteer\Server\NetSteer.Server.exe" -DisplayName "NetSteer Server" -StartupType Automatic
-Start-Service NetSteer.Server
-New-NetFirewallRule -DisplayName "NetSteer agent API" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow
-New-NetFirewallRule -DisplayName "NetSteer admin site" -Direction Inbound -Protocol TCP -LocalPort 9443 -Action Allow -RemoteAddress 10.1.0.0/24
-```
+- 주지 않은 값은 그대로 둡니다(업그레이드 때 다시 줄 필요 없음).
+- 방화벽: PC 연결 포트(8443)는 어디서나, 관리 화면 포트(9443)는 `ADMIN_RANGES`에서만 열고, 규칙은 서버 실행 파일에만 적용합니다. `ADMIN_RANGES`가 없으면 관리 화면 규칙을 만들지 않습니다. 포트를 설정 파일에서 바꿨다면 다음 설치·업그레이드 때 그 포트로 맞춥니다.
+- `appsettings.Production.json`과 데이터 폴더는 SYSTEM과 Administrators만 읽습니다(인증서 비밀번호가 들어 있음).
+- 제거하면 서비스, 프로그램 파일, 방화벽 규칙을 지웁니다. 데이터 폴더와 `appsettings.Production.json`은 남깁니다(다시 설치하면 이어서 씁니다). 완전히 지우려면 제거 뒤 두 곳을 직접 지우세요.
 
 서비스로 돌 때 설치 코드와 서버 확인 값은 Windows 이벤트 로그(응용 프로그램, 원본 NetSteer.Server)에 남습니다. Windows에서는 Data Protection 키를 DPAPI(컴퓨터 단위)로 암호화합니다.
 
-서버 설치본(MSI)은 5단계에서 만듭니다.
+### MSI 없이 등록하기
+
+```
+dotnet publish src/NetSteer.Server/NetSteer.Server.csproj -c Release -r win-x64 --self-contained false -o C:\NetSteer\Server
+New-Service -Name NetSteer.Server -BinaryPathName "C:\NetSteer\Server\NetSteer.Server.exe" -DisplayName "NetSteer Server" -StartupType Automatic
+```
+
+설정은 `appsettings.json`의 `NetSteer` 절(`DataDirectory`, `ServerNames`, `AdminSite.AllowedRanges`)에 넣고, 방화벽 규칙은 직접 만듭니다.

@@ -722,7 +722,9 @@ MSI(Windows CI)
 
 - [MUST] PowerShell 문법 검사(`pwsh -NoProfile -Command`로 구문 분석)와 `-WhatIf`로 무엇을 지울지 보여 주는 모드
 
-### 4. 열린 질문
+### 4. 열린 질문과 결정
+
+2026년 12월 17일 GB님 답: 네 가지 모두 추천대로 한다. 회사에 코드 서명 인증서가 있는지는 아직 정해지지 않았다(서명 없는 MSI와 서명 스크립트까지 만든다).
 
 1. **코드 서명 인증서**: 설계는 프로그램과 MSI를 서명하고 서명 키를 저장소와 빌드 시스템에 두지 않는다고 정한다. 지금 회사에 코드 서명 인증서(또는 EV 인증서)가 있는지에 따라 달라진다. 추천: CI는 서명 안 한 MSI를 만들고, 서명은 인증서가 있는 PC에서 `tools/Sign-Release.ps1`로 한다. 인증서가 아직 없으면 시험 배포는 서명 없이 하고(SmartScreen 경고가 뜬다), 회사 배포 전에 인증서를 마련한다.
 2. **.NET 런타임을 MSI에 넣을지**: 회사 PC에 .NET 10 데스크톱 런타임이 깔려 있다고 기대할 수 없다. 추천: 프로그램과 함께 런타임을 넣는 자체 포함 배포(MSI가 약 80~120MB로 커지지만, 따로 설치할 것이 없고 MSI 하나로 업데이트된다). 다른 안은 런타임을 따로 깔아야 하는 작은 MSI(약 10MB)다.
@@ -737,3 +739,18 @@ MSI(Windows CI)
 - 실제 회사 PC에서 UAC 한 번으로 설치되는지, 회사 보안 프로그램이 서명 안 한 MSI를 막는지, Intune·GPO로 무인 설치가 되는지.
 - 코드 서명(인증서가 이 환경에 없고, 두지도 않는다)과 SmartScreen 경고.
 - 복구 스크립트를 실제로 망가진 PC에서 돌리는 것.
+
+### 6. 구현하며 달라진 점
+
+계획과 다르게 구현했거나 계획에 없던 것을 더한 부분이다. 설계의 동작을 바꾼 것은 없다.
+
+- 설치 코드는 새 프로젝트 `src/NetSteer.Setup` 대신 서비스 안 `src/NetSteer.Service/Setup`(네임스페이스 `NetSteer.Service.Setup`)에 두었다. `setup` 명령이 서비스 실행 파일 안에 있고, 서비스의 `ServiceFiles`·`AgentFiles`·`Engine`을 그대로 써서 프로젝트를 늘릴 이유가 없었다. 단위 테스트는 `tests/NetSteer.Tests/Service/Setup`에 있다.
+- 사용자 지정 작업 프로젝트 이름은 `installer/SetupActions`(.NET Framework 4.7.2, x64)다. PC와 서버 MSI가 같이 쓴다. 띄울 실행 파일과 넘길 속성은 MSI가 정한다.
+- 제거 명령은 `NetSteer.Service.exe uninstall [--keep-settings]`다(`reset` 뒤 데이터·장치 인증서·운영자 그룹 삭제). 되돌리기가 실패하면 데이터 폴더를 남기고 복구 스크립트를 그 폴더에 복사한 뒤 위치를 알린다. MSI는 이 실패에도 제거를 계속한다.
+- 등록 토큰 파일은 데이터 폴더 맨 위(`enrollment-token.txt`)에 두되, 만들 때부터 SYSTEM·Administrators만 읽게 만든다(덮어쓰지 않고 지운 뒤 새로 만든다).
+- 서버 MSI도 같은 방식으로 `NetSteer.Server.exe setup`(표준 입력으로 값)을 부른다. 서버 방화벽 규칙은 WiX 방화벽 확장 대신 이 명령이 `netsh`로 만든다. 저장된 설정의 포트와 관리 화면 대역을 그대로 따르고(업그레이드 때 값을 다시 주지 않아도 맞음), 규칙을 서버 실행 파일에만 적용한다. 관리 화면 대역이 없으면 관리 화면 규칙을 만들지 않는다(그때는 서버 자신에서만 열림). 제거 때 `NetSteer.Server.exe uninstall`이 규칙만 지우고, 서버 데이터와 설정 파일은 남긴다(PC 등록과 감사 기록을 잃지 않게).
+- 트레이 자동 시작 값은 레지스트리(`HKLM\SOFTWARE\NetSteer`)에 기억해 업그레이드 때 유지한다.
+- 시작 메뉴 바로 가기는 광고(advertised) 바로 가기다(모든 사용자 시작 메뉴, 설치 검사 경고 없이).
+- 복구 스크립트와 설치 스크립트는 Windows PowerShell 5.1에서도 한글이 깨지지 않게 UTF-8(BOM)로 저장했다. CI에서 PowerShell 7과 5.1 모두로 `-WhatIf`를 돌린다.
+- CI 설치 파일 작업은 계획의 [OPTIONAL]도 한다: PC MSI를 관리 모드 가짜 값(없는 서버 이름, 정책 없음)으로 무인 설치해 서비스·파일·설정·권한·그룹을 확인하고, 설치·제거 기록에 토큰이 없는지 본 뒤 제거한다. 서버 MSI도 설치해 방화벽 규칙을 보고 제거한다(`installer/Test-Installer.ps1`).
+- 문서: `docs/pc-install.md`(설치 값, Intune·GPO·SCCM 배포, 제거, 복구, 빌드와 서명), `docs/server-install.md`에 서버 MSI.

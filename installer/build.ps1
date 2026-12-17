@@ -44,7 +44,7 @@ function Invoke-Dotnet {
 function Publish-Project([string] $Name, [string] $Folder) {
     Write-Host "== publish $Name → $Folder"
     Invoke-Dotnet publish (Join-Path $root "src\$Name\$Name.csproj") -c $Configuration -r win-x64 --self-contained true `
-        -o $Folder "-p:Version=$Version" -p:DebugType=none -p:GenerateDocumentationFile=false
+        -o $Folder "-p:Version=$Version" "-p:DebugType=none" "-p:GenerateDocumentationFile=false"
 }
 
 if (-not $SkipPublish) {
