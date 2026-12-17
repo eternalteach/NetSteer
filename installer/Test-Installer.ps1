@@ -52,6 +52,7 @@ foreach ($name in 'MODE', 'GROUP', 'SERVER_URL', 'ENROLL_TOKEN', 'POLICY_KEYS', 
     Check ($secure -contains $name) "PC MSI: $name 보안 속성(무인 설치 값 전달)"
 }
 
+# 속성 값에 따옴표가 필요하면 NAME="값"으로 쓴다("NAME=값"처럼 통째로 감싸면 msiexec가 사용법 창을 띄우고 멈춘다).
 function Invoke-Msi([string[]] $Arguments, [string] $Log) {
     # Start-Process -Wait는 자식 프로세스까지 기다려 멈출 수 있어, 프로세스만 시간 제한을 두고 기다린다.
     Write-Host ("  [{0:HH:mm:ss}] msiexec {1}" -f (Get-Date), ($Arguments[0..1] -join ' '))
@@ -90,10 +91,10 @@ if ($Install) {
 
     Write-Host "== PC MSI 무인 설치(관리 모드, 가짜 서버)"
     $code = Invoke-Msi @('/i', "`"$pcMsi`"", 'MODE=managed', 'GROUP=ci', 'SERVER_URL=https://netsteer.invalid:8443', "SERVER_PIN=$pin",
-        "ENROLL_TOKEN=$token", "`"POLICY_KEYS=$keyFile`"", 'TRAY_AUTOSTART=0', "`"OPERATORS=$env:COMPUTERNAME\$env:USERNAME`"") $installLog
+        "ENROLL_TOKEN=$token", "POLICY_KEYS=`"$keyFile`"", 'TRAY_AUTOSTART=0', "OPERATORS=`"$env:COMPUTERNAME\$env:USERNAME`"") $installLog
     Check ($code -eq 0) "설치 종료 코드 0 (받은 값 $code)"
     if ($code -ne 0) {
-        Get-Content -LiteralPath $installLog | Select-String -Pattern 'NetSteer|Return value 3|error' | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
+        Get-Content -LiteralPath $installLog -ErrorAction SilentlyContinue | Select-String -Pattern 'NetSteer|Return value 3|error' | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
     }
     else {
         $service = Get-Service -Name 'NetSteer' -ErrorAction SilentlyContinue
@@ -137,7 +138,7 @@ if ($Install) {
     $code = Invoke-Msi @('/i', "`"$serverMsi`"", 'ADMIN_RANGES=10.99.0.0/24', 'SERVER_NAMES=netsteer.ci') $serverLog
     Check ($code -eq 0) "서버 설치 종료 코드 0 (받은 값 $code)"
     if ($code -ne 0) {
-        Get-Content -LiteralPath $serverLog | Select-String -Pattern 'NetSteer|Return value 3|error' | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
+        Get-Content -LiteralPath $serverLog -ErrorAction SilentlyContinue | Select-String -Pattern 'NetSteer|Return value 3|error' | Select-Object -Last 40 | ForEach-Object { Write-Host $_ }
     }
     else {
         Check ($null -ne (Get-Service -Name 'NetSteer.Server' -ErrorAction SilentlyContinue)) '서버 서비스 등록'
