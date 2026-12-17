@@ -75,6 +75,30 @@ public static class SignatureVerifier
             : new VerifyResult<RemoteCommand>(null, failure);
     }
 
+    /// <summary>
+    /// 서버가 서명된 명령을 받을 때 하는 확인: 키, 서명, 종류, 발행 시각, 기한, 최대 유효 기간.
+    /// 그룹·대상 PC·재사용은 서버가 자기 데이터로 따로 본다.
+    /// </summary>
+    public static VerifyResult<RemoteCommand> VerifyIssuedCommand(SignedEnvelope envelope, TrustedKeys keys, DateTimeOffset now)
+    {
+        var (command, failure) = Open<RemoteCommand>(envelope, keys, RemoteCommand.TypeName);
+        if (command is null)
+        {
+            return new VerifyResult<RemoteCommand>(null, failure);
+        }
+
+        failure = command switch
+        {
+            _ when command.ExpiresAt - command.IssuedAt > RemoteCommand.MaxLifetime => VerifyFailure.LifetimeTooLong,
+            _ when command.IssuedAt > now + ClockSkew => VerifyFailure.NotYetValid,
+            _ when now >= command.ExpiresAt => VerifyFailure.Expired,
+            _ => VerifyFailure.None,
+        };
+        return failure == VerifyFailure.None
+            ? new VerifyResult<RemoteCommand>(command, VerifyFailure.None)
+            : new VerifyResult<RemoteCommand>(null, failure);
+    }
+
     /// <summary>키·서명을 먼저 확인하고, 그다음에야 내용을 읽는다.</summary>
     private static (T? Document, VerifyFailure Failure) Open<T>(SignedEnvelope envelope, TrustedKeys keys, string expectedType)
         where T : class, ISignedDocument

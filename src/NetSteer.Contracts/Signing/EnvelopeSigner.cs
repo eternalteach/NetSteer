@@ -16,9 +16,12 @@ public static class EnvelopeSigner
         where T : ISignedDocument
     {
         ArgumentNullException.ThrowIfNull(key);
-        var payload = JsonSerializer.SerializeToUtf8Bytes(document, PayloadJson);
-        return SignBytes(payload, key);
+        return SignBytes(PayloadOf(document), key);
     }
+
+    /// <summary>문서를 서명할 바이트로 바꾼다. 서버는 이것으로 올라온 서명본이 준비한 내용과 같은지 본다.</summary>
+    public static byte[] PayloadOf<T>(T document)
+        where T : ISignedDocument => JsonSerializer.SerializeToUtf8Bytes(document, PayloadJson);
 
     public static SignedEnvelope SignBytes(byte[] payload, ECDsa key)
     {

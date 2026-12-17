@@ -18,6 +18,34 @@ public class AgentMessageTests
     }
 
     [Fact]
+    public void Agent_checks_in_every_minute_by_default()
+    {
+        Assert.Equal(60, new CheckInResponse().NextCheckInSeconds);
+    }
+
+    [Fact]
+    public void Enrollment_proof_depends_on_device_and_time_but_not_on_the_offset_used()
+    {
+        var device = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var at = new DateTimeOffset(2026, 12, 17, 3, 0, 0, TimeSpan.Zero);
+
+        Assert.Equal(EnrollmentProof.Bytes(device, at), EnrollmentProof.Bytes(device, at.ToOffset(TimeSpan.FromHours(7))));
+        Assert.NotEqual(EnrollmentProof.Bytes(device, at), EnrollmentProof.Bytes(device, at.AddSeconds(1)));
+        Assert.NotEqual(EnrollmentProof.Bytes(device, at), EnrollmentProof.Bytes(Guid.NewGuid(), at));
+    }
+
+    [Fact]
+    public void Enrollment_messages_round_trip_as_json()
+    {
+        var status = new EnrollStatusResponse(EnrollState.Approved) { Certificate = "-----BEGIN CERTIFICATE-----", IssuerCertificate = "ca" };
+
+        var back = AgentJson.Parse<EnrollStatusResponse>(AgentJson.Serialize(status));
+
+        Assert.Equal(status, back);
+        Assert.Contains("\"approved\"", AgentJson.Serialize(status), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Status_report_and_check_in_response_round_trip_as_json()
     {
         var report = new StatusReport

@@ -6,9 +6,11 @@
     <Project Path="src/NetSteer.Core/NetSteer.Core.csproj" />
     <Project Path="src/NetSteer.Platform/NetSteer.Platform.csproj" />
     <Project Path="src/NetSteer.PolicyTool/NetSteer.PolicyTool.csproj" />
+    <Project Path="src/NetSteer.Server/NetSteer.Server.csproj" />
     <Project Path="src/NetSteer.Service/NetSteer.Service.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/NetSteer.Server.Tests/NetSteer.Server.Tests.csproj" />
     <Project Path="tests/NetSteer.Tests/NetSteer.Tests.csproj" />
   </Folder>
 </Solution>

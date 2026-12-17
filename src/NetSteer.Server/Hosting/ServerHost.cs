@@ -1,0 +1,117 @@
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using NetSteer.Server.Admin;
+using NetSteer.Server.Agent;
+using NetSteer.Server.Data;
+
+namespace NetSteer.Server.Hosting;
+
+/// <summary>서버 조립. Program과 테스트가 같은 조립을 쓴다.</summary>
+public static partial class ServerHost
+{
+    public static WebApplicationBuilder CreateBuilder(string[] args, Action<ServerOptions>? configure = null)
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
+        builder.Host.UseWindowsService(o => o.ServiceName = "NetSteer.Server");
+
+        var options = builder.Configuration.GetSection(ServerOptions.Section).Get<ServerOptions>() ?? new ServerOptions();
+        configure?.Invoke(options);
+        var dataDirectory = options.ResolveDataDirectory(builder.Environment.ContentRootPath);
+        Directory.CreateDirectory(dataDirectory);
+
+        var services = builder.Services;
+        services.AddSingleton(options);
+        services.AddSingleton(new ServerPaths(dataDirectory));
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddDbContext<ServerDb>(o => o.UseSqlite($"Data Source={Path.Combine(dataDirectory, options.Database)}"));
+
+        var protection = services.AddDataProtection()
+            .SetApplicationName("NetSteer.Server")
+            .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(dataDirectory, "protection-keys")));
+        if (OperatingSystem.IsWindows())
+        {
+            protection.ProtectKeysWithDpapi(protectToLocalMachine: true);
+        }
+
+        services.AddSingleton<KeyProtector>();
+        services.AddSingleton<IDeviceCertificateIssuer>(sp => new LocalDeviceCertificateAuthority(
+            Path.Combine(dataDirectory, "ca"), sp.GetRequiredService<KeyProtector>(), sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton(sp => new ServerCertificate(
+            options, dataDirectory, sp.GetRequiredService<KeyProtector>(), sp.GetRequiredService<TimeProvider>()));
+
+        services.AddScoped<AuditLog>();
+        services.AddScoped<GroupService>();
+        services.AddScoped<EnrollmentService>();
+        services.AddScoped<DeviceAuthenticator>();
+        services.AddScoped<CheckInService>();
+        services.AddScoped<SigningKeyService>();
+        services.AddScoped<PolicyReleaseService>();
+        services.AddScoped<CommandService>();
+        services.AddHostedService<RetentionJob>();
+
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.AddServerHeader = false;
+            kestrel.ListenAnyIP(options.AgentApi.Port, listen => listen.UseHttps(https =>
+            {
+                var certificate = listen.ApplicationServices.GetRequiredService<ServerCertificate>();
+                var issuer = listen.ApplicationServices.GetRequiredService<IDeviceCertificateIssuer>();
+                var time = listen.ApplicationServices.GetRequiredService<TimeProvider>();
+                https.ServerCertificate = certificate.Certificate;
+                https.ClientCertificateMode = ClientCertificateMode.AllowCertificate;
+
+                // 등록 요청은 인증서 없이 오고, 인증서를 낸 연결은 이 서버의 장치 CA가 발급한 것만 받는다.
+                // 장치·폐기 확인은 요청마다 DeviceAuthenticator가 한다.
+                https.ClientCertificateValidation = (cert, _, _) => issuer.Validate(cert, time.GetUtcNow());
+            }));
+            kestrel.ListenAnyIP(options.AdminSite.Port, listen => listen.UseHttps(https =>
+                https.ServerCertificate = listen.ApplicationServices.GetRequiredService<ServerCertificate>().Certificate));
+        });
+
+        return builder;
+    }
+
+    /// <summary>앱을 만든다. <paramref name="first"/>는 테스트가 연결 정보를 채우는 자리다.</summary>
+    public static WebApplication Build(WebApplicationBuilder builder, Action<IApplicationBuilder>? first = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        var app = builder.Build();
+        first?.Invoke(app);
+        app.UseMiddleware<PortRoles>();
+        app.MapAgentApi();
+        return app;
+    }
+
+    /// <summary>데이터베이스를 최신 구조로 올리고, 장치 CA와 서버 인증서를 준비하고, 서버 확인 값을 로그에 남긴다.</summary>
+    public static async Task InitializeAsync(WebApplication app, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<ServerDb>().Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        _ = app.Services.GetRequiredService<IDeviceCertificateIssuer>();
+        var certificate = app.Services.GetRequiredService<ServerCertificate>();
+        var logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("NetSteer.Server");
+        if (certificate.SelfSigned)
+        {
+            LogSelfSigned(logger, certificate.Fingerprint);
+        }
+        else
+        {
+            LogConfigured(logger, certificate.Fingerprint);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "자체 서명 서버 인증서를 씁니다. PC 설치(MSI)에 넣을 서버 확인 값(공개 키 SHA-256): {Fingerprint}")]
+    private static partial void LogSelfSigned(ILogger logger, string fingerprint);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "설정한 서버 인증서를 씁니다. 공개 키 SHA-256: {Fingerprint}")]
+    private static partial void LogConfigured(ILogger logger, string fingerprint);
+}
+
+/// <summary>데이터 폴더 위치.</summary>
+public sealed record ServerPaths(string DataDirectory);
