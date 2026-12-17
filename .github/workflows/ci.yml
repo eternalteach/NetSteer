@@ -8,10 +8,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test-linux:
     name: Core 테스트 (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -24,6 +29,7 @@ jobs:
   build-windows:
     name: 전체 빌드와 테스트 (Windows)
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -31,4 +37,4 @@ jobs:
           global-json-file: global.json
       - run: dotnet restore NetSteer.slnx
       - run: dotnet build NetSteer.slnx --no-restore -c Release
-      - run: dotnet test NetSteer.slnx --no-build -c Release
+      - run: dotnet test NetSteer.slnx --no-build -c Release --blame-hang-timeout 2m --logger "console;verbosity=normal"

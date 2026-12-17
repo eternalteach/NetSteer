@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json.Serialization;
 using System.Net.Sockets;
 using NetSteer.Core.Addressing;
 
@@ -31,20 +32,24 @@ public sealed record MetricItem(Guid AdapterId, AddressFamily Family, int Metric
 {
     public string Rule => "대표망";
 
+    [JsonIgnore]
     public string Key => $"metric|{AdapterId}|{Family}";
 }
 
 /// <summary>활성 저장소에만 넣는 정적 경로. NextHop이 null이면 연결된 대역(on-link).</summary>
 public sealed record RouteItem(IpPrefix Destination, Guid AdapterId, IPAddress? NextHop, int Metric, string Rule) : IPlanItem
 {
+    [JsonIgnore]
     public string Key => $"route|{Destination}|{AdapterId}|{NextHop}";
 }
 
 /// <summary>NRPT 규칙. 표시 이름은 "NetSteer:" + 규칙 이름.</summary>
 public sealed record NrptItem(string Namespace, IReadOnlyList<IPAddress> Servers, string Rule) : IPlanItem
 {
+    [JsonIgnore]
     public string Key => $"nrpt|{Namespace}";
 
+    [JsonIgnore]
     public string DisplayName => FirewallItem.NamePrefix + Rule;
 
     public bool SameValueAs(NrptItem other) =>
@@ -59,6 +64,7 @@ public sealed record FirewallItem(string Name, string? AppPath, Guid? AdapterId,
 {
     public const string NamePrefix = "NetSteer:";
 
+    [JsonIgnore]
     public string Key => $"fw|{Name}";
 
     public bool SameValueAs(FirewallItem other) =>
