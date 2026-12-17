@@ -18,6 +18,7 @@ public sealed class ServerSetupTests : IDisposable
     private readonly StringWriter _out = new();
     private readonly StringWriter _err = new();
     private readonly FakeAccess _access = new();
+    private readonly FakeFirewall _firewall = new();
 
     public ServerSetupTests()
     {
@@ -151,7 +152,7 @@ public sealed class ServerSetupTests : IDisposable
     [Fact]
     public async Task Command_reads_standard_input()
     {
-        var code = await ServerSetupCommand.RunAsync(["setup"], new StringReader(Json(("SERVER_NAMES", "netsteer"))), _out, _err, _program, _defaultData, _access);
+        var code = await ServerSetupCommand.RunAsync(["setup"], new StringReader(Json(("SERVER_NAMES", "netsteer"))), _out, _err, _program, _defaultData, _access, _firewall);
 
         Assert.Equal(0, code);
         Assert.Equal(["netsteer"], Load().ServerNames);
@@ -160,7 +161,7 @@ public sealed class ServerSetupTests : IDisposable
     [Fact]
     public async Task Command_refuses_values_on_the_command_line_without_echoing_them()
     {
-        var code = await ServerSetupCommand.RunAsync(["setup", "CERT_PASSWORD=" + Password], new StringReader(""), _out, _err, _program, _defaultData, _access);
+        var code = await ServerSetupCommand.RunAsync(["setup", "CERT_PASSWORD=" + Password], new StringReader(""), _out, _err, _program, _defaultData, _access, _firewall);
 
         Assert.Equal(2, code);
         Assert.DoesNotContain(Password, _out.ToString() + _err.ToString(), StringComparison.Ordinal);
@@ -169,11 +170,101 @@ public sealed class ServerSetupTests : IDisposable
     [Fact]
     public async Task Command_with_an_unknown_property_fails_without_its_value()
     {
-        var code = await ServerSetupCommand.RunAsync(["setup"], new StringReader($$"""{ "CERT_PASSWRD": "{{Password}}" }"""), _out, _err, _program, _defaultData, _access);
+        var code = await ServerSetupCommand.RunAsync(["setup"], new StringReader($$"""{ "CERT_PASSWRD": "{{Password}}" }"""), _out, _err, _program, _defaultData, _access, _firewall);
 
         Assert.Equal(1, code);
         Assert.Contains("CERT_PASSWRD", _err.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(Password, _out.ToString() + _err.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Firewall_opens_the_pc_port_to_all_and_the_admin_port_to_the_admin_ranges()
+    {
+        var report = Apply(("ADMIN_RANGES", "10.1.0.0/24;10.2.0.0/24"));
+
+        Assert.Collection(report.Firewall,
+            r =>
+            {
+                Assert.Equal((ServerSetup.AgentRuleName, 8443), (r.Name, r.Port));
+                Assert.Empty(r.RemoteAddresses);
+            },
+            r =>
+            {
+                Assert.Equal((ServerSetup.AdminRuleName, 9443), (r.Name, r.Port));
+                Assert.Equal(["10.1.0.0/24", "10.2.0.0/24"], r.RemoteAddresses);
+            });
+    }
+
+    [Fact]
+    public void Firewall_has_no_admin_rule_when_the_admin_site_is_local_only()
+    {
+        var report = Apply();
+
+        var rule = Assert.Single(report.Firewall);
+        Assert.Equal(ServerSetup.AgentRuleName, rule.Name);
+        Assert.Empty(rule.RemoteAddresses);
+    }
+
+    [Fact]
+    public void Firewall_follows_ports_already_in_the_settings_file()
+    {
+        File.WriteAllText(SettingsPath, """{ "NetSteer": { "AgentApi": { "Port": 18443 }, "AdminSite": { "Port": 19443, "AllowedRanges": [ "10.5.0.0/16" ] } } }""");
+
+        var report = Apply();
+
+        Assert.Equal([(ServerSetup.AgentRuleName, 18443), (ServerSetup.AdminRuleName, 19443)], report.Firewall.Select(r => (r.Name, r.Port)));
+        Assert.Equal(["10.5.0.0/16"], report.Firewall[1].RemoteAddresses);
+    }
+
+    [Fact]
+    public async Task Command_sets_the_firewall_after_saving()
+    {
+        var code = await ServerSetupCommand.RunAsync(["setup"], new StringReader(Json(("ADMIN_RANGES", "10.1.0.0/24"))), _out, _err, _program, _defaultData, _access, _firewall);
+
+        Assert.Equal(0, code);
+        Assert.Equal([ServerSetup.AgentRuleName, ServerSetup.AdminRuleName], _firewall.Rules!.Select(r => r.Name));
+    }
+
+    [Fact]
+    public async Task Command_leaves_the_firewall_alone_when_values_are_wrong()
+    {
+        var code = await ServerSetupCommand.RunAsync(["setup"], new StringReader(Json(("ADMIN_RANGES", "not-a-range"))), _out, _err, _program, _defaultData, _access, _firewall);
+
+        Assert.Equal(1, code);
+        Assert.Null(_firewall.Rules);
+        Assert.False(_firewall.Removed);
+    }
+
+    [Fact]
+    public async Task Uninstall_removes_the_firewall_rules_and_keeps_the_settings()
+    {
+        Assert.True(Apply(("SERVER_NAMES", "netsteer")).Ok);
+
+        var code = await ServerSetupCommand.RunAsync(["uninstall"], new StringReader(""), _out, _err, _program, _defaultData, _access, _firewall);
+
+        Assert.Equal(0, code);
+        Assert.True(_firewall.Removed);
+        Assert.True(File.Exists(SettingsPath));
+    }
+
+    [Fact]
+    public async Task Uninstall_takes_no_arguments()
+    {
+        var code = await ServerSetupCommand.RunAsync(["uninstall", "now"], new StringReader(""), _out, _err, _program, _defaultData, _access, _firewall);
+
+        Assert.Equal(2, code);
+        Assert.False(_firewall.Removed);
+    }
+
+    private sealed class FakeFirewall : IServerFirewall
+    {
+        public IReadOnlyList<FirewallRule>? Rules { get; private set; }
+
+        public bool Removed { get; private set; }
+
+        public void Replace(IReadOnlyList<FirewallRule> rules) => Rules = rules;
+
+        public void RemoveAll() => Removed = true;
     }
 
     private sealed class FakeAccess : IServerFileAccess
