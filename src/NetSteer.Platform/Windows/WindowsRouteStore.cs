@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -125,4 +126,31 @@ public sealed class WindowsMetricStore : IMetricStore
 
         Native.Check(Native.SetIpInterfaceEntry(ref row), what);
     }
+}
+
+/// <summary>Windows가 이 주소로 보낼 때 실제로 고르는 경로(GetBestRoute2). 메트릭은 경로 메트릭 + 인터페이스 메트릭.</summary>
+[SupportedOSPlatform("windows")]
+public sealed class WindowsBestRoute(IMetricStore metrics) : IBestRoute
+{
+    public BestRoute? Find(IPAddress destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        var code = Native.GetBestRoute2(IntPtr.Zero, 0, IntPtr.Zero, SockAddrInet.From(destination, destination.AddressFamily), 0, out var row, out _);
+        if (code is Native.ErrorNotFound or ErrorNetworkUnreachable or ErrorHostUnreachable)
+        {
+            return null;
+        }
+
+        Native.Check(code, $"실제 경로 찾기 {destination}");
+        Native.Check(Native.ConvertInterfaceLuidToGuid(row.InterfaceLuid, out var adapterId), "어댑터 GUID 찾기");
+        var nextHop = row.NextHop.ToAddress();
+        var interfaceMetric = metrics.Read(adapterId, destination.AddressFamily).Metric;
+        return new BestRoute(
+            adapterId,
+            nextHop.Equals(IPAddress.Any) || nextHop.Equals(IPAddress.IPv6Any) ? null : nextHop,
+            (int)row.Metric + interfaceMetric);
+    }
+
+    private const uint ErrorNetworkUnreachable = 1231;
+    private const uint ErrorHostUnreachable = 1232;
 }

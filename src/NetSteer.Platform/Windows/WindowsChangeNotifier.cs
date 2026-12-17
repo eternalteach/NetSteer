@@ -100,6 +100,9 @@ public static class WindowsPlatform
             new Net.TcpProbe(),
             new Net.SystemDomainResolver(),
             new Net.TcpRemoteSessions(),
-            new WindowsDhcp());
+            new WindowsDhcp())
+        {
+            BestRoute = new WindowsBestRoute(metrics),
+        };
     }
 }

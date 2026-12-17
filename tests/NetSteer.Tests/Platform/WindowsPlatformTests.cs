@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using NetSteer.Core.Addressing;
+using NetSteer.Core.Configuration;
 using NetSteer.Core.Host;
 using NetSteer.Core.Planning;
 using NetSteer.Platform.Net;
@@ -150,6 +151,39 @@ public class WindowsPlatformTests
     }
 
     [WindowsFact]
+    public void Best_route_to_an_internet_address_leaves_through_an_adapter_with_a_gateway()
+    {
+        var host = WindowsPlatform.Create().Host.ReadHost();
+        var best = new WindowsBestRoute(new WindowsMetricStore()).Find(IPAddress.Parse("1.1.1.1"));
+
+        Assert.NotNull(best);
+        Assert.Contains(host.Adapters, a => a.Id == best.AdapterId && a.Gateways.Count > 0);
+        Assert.True(best.Metric > 0);
+    }
+
+    [TpmFact]
+    public void Tpm_key_signs_a_policy_the_device_accepts_and_cannot_be_exported()
+    {
+        var store = new TpmSigningKeyStore();
+        var name = "ci-" + Guid.NewGuid().ToString("N")[..12];
+        var info = store.Create(name);
+        try
+        {
+            using var key = store.Open(name);
+            var envelope = NetSteer.Contracts.Signing.EnvelopeSigner.Sign(new NetSteer.Contracts.Signing.PolicyDocument { Group = "ci", Version = 1, Settings = EngineFixture.LabConfig() }, key);
+            var trusted = new NetSteer.Contracts.Signing.TrustedKeys([NetSteer.Contracts.Signing.TrustedKey.FromSpki(info.PublicKeySpki)], []);
+
+            Assert.True(NetSteer.Contracts.Signing.SignatureVerifier.VerifyPolicy(envelope, trusted, "ci", 0).Ok);
+            Assert.Throws<System.Security.Cryptography.CryptographicException>(() => key.ExportParameters(includePrivateParameters: true));
+            Assert.Throws<InvalidOperationException>(() => store.Create(name));
+        }
+        finally
+        {
+            TpmSigningKeyStore.Delete(name);
+        }
+    }
+
+    [WindowsFact]
     public void Remote_sessions_can_be_listed()
     {
         Assert.NotNull(new TcpRemoteSessions().ActiveRemotePeers());
@@ -180,6 +214,55 @@ public class WindowsPlatformTests
             await stop.CancelAsync();
             await server.WaitAsync(TimeSpan.FromSeconds(10));
         }
+    }
+
+    [WindowsFact]
+    public async Task Settings_app_client_saves_and_keeps_settings_through_the_real_pipe()
+    {
+        using var h = await ServiceHarness.StartAsync();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var name = "NetSteer-CI-" + Guid.NewGuid().ToString("N");
+        var server = new PipeServer(h.Dispatcher, new System.Collections.Concurrent.ConcurrentQueue<string>().Enqueue, name).RunAsync(stop.Token);
+        try
+        {
+            var client = new NetSteer.App.Core.PipeClient(name, TimeSpan.FromSeconds(10));
+            var draft = new NetSteer.App.Core.SettingsDraft();
+            draft.Load(await client.SendAsync(new PipeRequest(PipeRequestKind.ReadSettings), stop.Token));
+            new NetSteer.App.Core.RulesViewModel(draft).Save(
+                new Rule { Name = "장비", Type = RuleType.Destination, Targets = ["10.40.0.0/16"], Action = RuleAction.Route, Use = "home" }, null);
+            var countdown = new NetSteer.App.Core.ConfirmCountdown(client, h.F.Time);
+            var preview = new NetSteer.App.Core.PreviewViewModel(client, draft, countdown);
+
+            await preview.ApplyAsync(stop.Token);
+            await countdown.KeepAsync(stop.Token);
+
+            using var me = WindowsIdentity.GetCurrent();
+            if (new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                Assert.Equal(NetSteer.App.Core.ConfirmState.Kept, countdown.State);
+                Assert.Equal(2, h.Files.LoadConfig().Rules.Count);
+            }
+            else
+            {
+                Assert.Contains("관리자 권한", preview.Message, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await server.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [WindowsFact]
+    public async Task Settings_app_client_reports_a_stopped_service_instead_of_hanging()
+    {
+        var client = new NetSteer.App.Core.PipeClient("NetSteer-CI-missing-" + Guid.NewGuid().ToString("N"), TimeSpan.FromMilliseconds(300));
+        var started = DateTime.UtcNow;
+
+        await Assert.ThrowsAsync<NetSteer.App.Core.ServiceUnavailableException>(() => client.SendAsync(new PipeRequest(PipeRequestKind.Status), CancellationToken.None));
+
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5));
     }
 
     private static async Task<PipeResponse> SendAsync(string name, PipeRequest request, System.Collections.Concurrent.ConcurrentQueue<string> audit, CancellationToken cancellationToken)

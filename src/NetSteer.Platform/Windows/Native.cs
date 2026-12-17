@@ -129,6 +129,9 @@ internal static partial class Native
     public static partial void FreeMibTable(IntPtr memory);
 
     [LibraryImport("iphlpapi.dll")]
+    public static partial uint GetBestRoute2(IntPtr interfaceLuid, uint interfaceIndex, IntPtr sourceAddress, in SockAddrInet destinationAddress, uint addressSortOptions, out MibIpForwardRow2 bestRoute, out SockAddrInet bestSourceAddress);
+
+    [LibraryImport("iphlpapi.dll")]
     public static partial void InitializeIpForwardEntry(ref MibIpForwardRow2 row);
 
     [LibraryImport("iphlpapi.dll")]

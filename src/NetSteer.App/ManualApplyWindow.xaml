@@ -1,0 +1,32 @@
+<Window x:Class="NetSteer.App.ManualApplyWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NetSteer 수동 적용" Width="560" SizeToContent="Height" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen">
+  <StackPanel Margin="20">
+    <TextBlock Style="{StaticResource Heading}" Text="서비스 없이 한 번 적용" />
+    <TextBlock Style="{StaticResource Hint}"
+               Text="NetSteer 서비스를 설치하지 않은 PC에서 설정 파일 하나를 이 PC에 한 번 적용합니다. 서비스가 없으므로 망이 바뀌거나 재부팅해도 다시 맞추지 않고, 앱 규칙은 빼고 적용합니다. 서비스가 실행 중이면 시작하지 않습니다." />
+    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+      <Button Content="설정 파일 열기..." Click="OnOpen" />
+      <TextBlock Text="{Binding Path}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="340" />
+    </StackPanel>
+    <ItemsControl ItemsSource="{Binding SkippedAppRules}" Margin="0,8,0,0">
+      <ItemsControl.ItemTemplate>
+        <DataTemplate><TextBlock Text="{Binding StringFormat='빼고 적용하는 앱 규칙: {0}'}" Foreground="#9A6700" /></DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+      <Button Content="적용" Click="OnApply" />
+    </StackPanel>
+    <Border Margin="0,12,0,0" Padding="12" Background="#FFF4E5" Visibility="{Binding IsWaiting, Converter={StaticResource Visible}}">
+      <StackPanel>
+        <TextBlock TextWrapping="Wrap"><Run Text="[유지]를 누르지 않으면 " /><Run Text="{Binding SecondsLeft, Mode=OneWay}" FontWeight="SemiBold" /><Run Text="초 뒤 이전 상태로 돌아갑니다." /></TextBlock>
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+          <Button Content="유지" Click="OnKeep" />
+          <Button Content="되돌리기" Click="OnRevert" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+    <TextBlock Text="{Binding Message}" TextWrapping="Wrap" Margin="0,12,0,0" />
+  </StackPanel>
+</Window>

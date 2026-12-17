@@ -1,0 +1,203 @@
+<Window x:Class="NetSteer.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NetSteer.App"
+        Title="NetSteer 설정" Width="1100" Height="720" MinWidth="900" MinHeight="560"
+        WindowStartupLocation="CenterScreen">
+  <DockPanel>
+    <Border DockPanel.Dock="Top" Background="#FFF4E5" Padding="12,6"
+            Visibility="{Binding Dashboard.Connected, Converter={StaticResource Hidden}}">
+      <TextBlock Text="서비스에 연결할 수 없습니다. NetSteer 서비스가 실행 중인지 확인하세요. 설정은 볼 수 있지만 적용할 수 없습니다." TextWrapping="Wrap" />
+    </Border>
+    <Border DockPanel.Dock="Bottom" Padding="12,6" Background="#F3F3F3">
+      <DockPanel>
+        <TextBlock DockPanel.Dock="Right" Foreground="#666" Text="바꾼 내용은 [미리보기와 기록]에서 적용해야 Windows에 반영됩니다." />
+        <TextBlock Text="{Binding Message}" TextWrapping="Wrap" />
+      </DockPanel>
+    </Border>
+    <TabControl x:Name="Tabs" Margin="8">
+
+      <!-- 1. 현황 -->
+      <TabItem Header="현황" DataContext="{Binding Dashboard}">
+        <DockPanel Margin="12">
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+            <TextBlock Style="{StaticResource Heading}" Text="대표망: " />
+            <TextBlock Style="{StaticResource Heading}" Text="{Binding Primary}" />
+            <Button Content="새로 고침" Margin="24,0,8,8" Click="OnRefresh" />
+          </StackPanel>
+          <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="{Binding Health}" Style="{StaticResource Hint}" />
+            <TextBlock Text="{Binding Policy}" Style="{StaticResource Hint}" />
+            <TextBlock Text="{Binding Message}" Style="{StaticResource Error}" />
+          </StackPanel>
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <ItemsControl ItemsSource="{Binding Cards}">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <WrapPanel />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border BorderBrush="#CCC" BorderThickness="1" CornerRadius="4" Padding="10" Margin="0,0,8,8" Width="320">
+                    <StackPanel>
+                      <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" Text="대표망" Foreground="#0B6E4F" FontWeight="SemiBold"
+                                   Visibility="{Binding IsPrimary, Converter={StaticResource Visible}}" />
+                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                      </DockPanel>
+                      <TextBlock>
+                        <Run Text="일치한 네트워크: " /><Run Text="{Binding NetworkId, Mode=OneWay, TargetNullValue=없음}" />
+                      </TextBlock>
+                      <TextBlock Text="약한 식별: 사내 규칙의 출구로 쓰지 않습니다" Foreground="#9A6700"
+                                 Visibility="{Binding StrongMatch, Converter={StaticResource Hidden}}" />
+                      <TextBlock Text="{Binding Addresses, Converter={StaticResource Join}}" TextWrapping="Wrap" />
+                      <TextBlock>
+                        <Run Text="게이트웨이: " /><Run Text="{Binding Gateway, Mode=OneWay, TargetNullValue=없음}" />
+                      </TextBlock>
+                      <TextBlock>
+                        <Run Text="DNS: " /><Run Text="{Binding Dns, Mode=OneWay, Converter={StaticResource Join}}" />
+                      </TextBlock>
+                      <TextBlock>
+                        <Run Text="IPv4 메트릭: " /><Run Text="{Binding Ipv4Metric, Mode=OneWay}" />
+                      </TextBlock>
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <DataGrid Grid.Row="1" ItemsSource="{Binding Rules}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column">
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="규칙" Binding="{Binding Rule}" Width="200" />
+                <DataGridTextColumn Header="상태" Binding="{Binding State, Converter={StaticResource RuleState}}" Width="160" />
+                <DataGridTextColumn Header="나가는 망" Binding="{Binding NetworkId}" Width="140" />
+                <DataGridTextColumn Header="이유" Binding="{Binding Reason}" Width="*" />
+              </DataGrid.Columns>
+            </DataGrid>
+          </Grid>
+        </DockPanel>
+      </TabItem>
+
+      <TabItem Header="네트워크">
+        <local:NetworksView />
+      </TabItem>
+
+      <TabItem Header="규칙">
+        <local:RulesView />
+      </TabItem>
+
+      <TabItem Header="대표망">
+        <local:PrimaryView />
+      </TabItem>
+
+      <!-- 5. 경로 테스트 -->
+      <TabItem Header="경로 테스트" DataContext="{Binding RouteTest}">
+        <StackPanel Margin="12" MaxWidth="640" HorizontalAlignment="Left">
+          <TextBlock Style="{StaticResource Heading}" Text="이 주소는 어느 망으로 나가나" />
+          <StackPanel Orientation="Horizontal">
+            <TextBox x:Name="RouteTarget" Width="300" ToolTip="IP 주소나 도메인" />
+            <TextBlock Text="  포트(연결 테스트, 선택)  " VerticalAlignment="Center" />
+            <TextBox x:Name="RoutePort" Width="70" />
+            <Button Content="확인" Margin="8,0,0,0" Click="OnRouteTest" IsDefault="False" />
+          </StackPanel>
+          <StackPanel Margin="0,12,0,0" DataContext="{Binding Result}">
+            <TextBlock><Run Text="주소: " /><Run Text="{Binding Address, Mode=OneWay}" /></TextBlock>
+            <TextBlock><Run Text="DNS 풀이: " /><Run Text="{Binding Resolved, Mode=OneWay, Converter={StaticResource Join}}" /></TextBlock>
+            <TextBlock><Run Text="일치한 규칙: " /><Run Text="{Binding Rule, Mode=OneWay, TargetNullValue=없음(대표망)}" /></TextBlock>
+            <TextBlock><Run Text="NetSteer가 정한 망: " /><Run Text="{Binding NetworkId, Mode=OneWay, TargetNullValue=없음}" /></TextBlock>
+            <TextBlock><Run Text="Windows가 고른 실제 경로: 어댑터 " /><Run Text="{Binding Actual.AdapterId, Mode=OneWay}" />
+              <Run Text=", 다음 홉 " /><Run Text="{Binding Actual.NextHop, Mode=OneWay, TargetNullValue=직접 연결}" />
+              <Run Text=", 메트릭 " /><Run Text="{Binding Actual.Metric, Mode=OneWay}" /></TextBlock>
+            <TextBlock><Run Text="연결 테스트: " /><Run Text="{Binding Connected, Mode=OneWay, TargetNullValue=안 함}" /></TextBlock>
+          </StackPanel>
+          <TextBlock Text="{Binding Message}" Style="{StaticResource Error}" Margin="0,8,0,0" />
+        </StackPanel>
+      </TabItem>
+
+      <!-- 6. 미리보기와 기록 -->
+      <TabItem Header="미리보기와 기록" x:Name="PreviewTab">
+        <Grid Margin="12" DataContext="{Binding Preview}">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="3*" />
+            <ColumnDefinition Width="16" />
+            <ColumnDefinition Width="2*" />
+          </Grid.ColumnDefinitions>
+          <DockPanel>
+            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+              <Button Content="미리보기" Click="OnPreview" />
+              <Button Content="적용" Click="OnApply" IsEnabled="{Binding CanApply}" />
+              <Button Content="고친 것 버리기" Click="OnDiscard" />
+            </StackPanel>
+            <TextBlock DockPanel.Dock="Top" Text="{Binding Message}" TextWrapping="Wrap" Margin="0,0,0,6" />
+            <ItemsControl DockPanel.Dock="Bottom" ItemsSource="{Binding Issues}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock TextWrapping="Wrap"><Run Text="{Binding Severity, Mode=OneWay}" /><Run Text=": " /><Run Text="{Binding Subject, Mode=OneWay}" /><Run Text=" - " /><Run Text="{Binding Message, Mode=OneWay}" /></TextBlock>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <DataGrid ItemsSource="{Binding Changes}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column">
+              <DataGrid.RowStyle>
+                <Style TargetType="DataGridRow">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding AffectsRemoteSession}" Value="True">
+                      <Setter Property="Foreground" Value="#B00020" />
+                      <Setter Property="FontWeight" Value="SemiBold" />
+                      <Setter Property="ToolTip" Value="지금 원격 접속이 쓰는 경로를 바꿉니다. 끊기면 확인 시간이 지나 저절로 되돌아갑니다." />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </DataGrid.RowStyle>
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="종류" Binding="{Binding Kind}" Width="110" />
+                <DataGridTextColumn Header="바뀌는 것" Binding="{Binding Text}" Width="*" />
+                <DataGridTextColumn Header="규칙" Binding="{Binding Rule}" Width="120" />
+              </DataGrid.Columns>
+            </DataGrid>
+          </DockPanel>
+          <DockPanel Grid.Column="2">
+            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Heading}" Text="적용 이력" />
+            <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+              <StackPanel Orientation="Horizontal">
+                <Button Content="이력 읽기" Click="OnLoadHistory" />
+                <Button Content="이 시점으로 되돌리기" Click="OnHistoryPreview" />
+              </StackPanel>
+              <Button Content="기본값으로 복원" Click="OnReset" HorizontalAlignment="Left" Margin="0,12,0,0" Foreground="#B00020" />
+            </StackPanel>
+            <ListBox x:Name="HistoryList" ItemsSource="{Binding History}">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <StackPanel Margin="0,2">
+                    <TextBlock><Run Text="{Binding At, Mode=OneWay, StringFormat='yyyy-MM-dd HH:mm'}" /><Run Text="  " /><Run Text="{Binding User, Mode=OneWay}" /></TextBlock>
+                    <TextBlock Text="{Binding Summary}" Foreground="#666" TextWrapping="Wrap" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </DockPanel>
+        </Grid>
+      </TabItem>
+
+      <!-- 7. 환경 진단 -->
+      <TabItem Header="환경 진단" DataContext="{Binding Diagnostics}">
+        <DockPanel Margin="12">
+          <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+            <Button Content="진단" Click="OnDiagnose" />
+            <TextBlock Text="{Binding Message}" VerticalAlignment="Center" Style="{StaticResource Error}" />
+          </StackPanel>
+          <DataGrid ItemsSource="{Binding Results}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="항목" Binding="{Binding Check}" Width="220" />
+              <DataGridCheckBoxColumn Header="사용 가능" Binding="{Binding Passed}" Width="80" />
+              <DataGridTextColumn Header="자세히" Binding="{Binding Detail}" Width="*" />
+            </DataGrid.Columns>
+          </DataGrid>
+        </DockPanel>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>
