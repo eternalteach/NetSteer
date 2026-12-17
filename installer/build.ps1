@@ -6,6 +6,8 @@
     1. 프로그램을 자체 포함(.NET 런타임 포함, win-x64)으로 publish한다.
        PC: 설정 프로그램(NetSteer.exe), 서명 도구(netsteer-policy.exe), 서비스(NetSteer.Service.exe)를 한 폴더에.
        같은 런타임 파일은 덮어쓰며, 서비스를 마지막에 publish해 서비스가 쓰는 파일이 남게 한다.
+       (설정 프로그램이 App.Core를 거쳐 서비스 프로젝트를 참조해, 설정 프로그램 publish에도 서비스 실행 파일이 섞여 나온다.
+        그래서 중복 파일 오류를 끄고, 서비스 publish가 그 파일들을 자체 포함판으로 덮어쓴다.)
        복구 스크립트(tools\Reset-NetSteer.ps1)도 같은 폴더에 넣는다.
     2. WiX 5로 MSI를 만든다. 결과: artifacts\msi\NetSteer-<버전>.msi, NetSteer.Server-<버전>.msi
     서명은 하지 않는다. 서명은 인증서가 있는 PC에서 tools\Sign-Release.ps1로 한다(-SkipPublish로 서명된 파일로 다시 만들기).
@@ -44,7 +46,7 @@ function Invoke-Dotnet {
 function Publish-Project([string] $Name, [string] $Folder) {
     Write-Host "== publish $Name → $Folder"
     Invoke-Dotnet publish (Join-Path $root "src\$Name\$Name.csproj") -c $Configuration -r win-x64 --self-contained true `
-        -o $Folder "-p:Version=$Version" "-p:DebugType=none" "-p:GenerateDocumentationFile=false"
+        -o $Folder "-p:Version=$Version" "-p:DebugType=none" "-p:GenerateDocumentationFile=false" "-p:ErrorOnDuplicatePublishOutputFiles=false"
 }
 
 if (-not $SkipPublish) {
