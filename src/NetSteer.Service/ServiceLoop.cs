@@ -63,6 +63,8 @@ public sealed class ServiceLoop : ISettingsControl, IDisposable
     private readonly PlatformServices _platform;
     private readonly TimeProvider _time;
     private readonly Func<string, IPolicySource> _sourceFor;
+    private readonly IPolicySource? _serverPolicies;
+    private int _refreshRequested;
     private readonly Action<string> _log;
     private readonly SettingsHistory _history;
     private readonly SemaphoreSlim _control = new(1, 1);
@@ -77,8 +79,10 @@ public sealed class ServiceLoop : ISettingsControl, IDisposable
     private DateTimeOffset? _policyCheckedAt;
     private string? _policyResult;
 
-    public ServiceLoop(ServiceFiles files, PlatformServices platform, TimeProvider time, Func<string, IPolicySource> sourceFor, Action<string> log)
+    /// <param name="serverPolicies">회사 서버(D 방식)에서 받은 정책을 내주는 곳. 설정에 서버 주소가 있으면 정책 주소 대신 쓴다.</param>
+    public ServiceLoop(ServiceFiles files, PlatformServices platform, TimeProvider time, Func<string, IPolicySource> sourceFor, Action<string> log, IPolicySource? serverPolicies = null)
     {
+        _serverPolicies = serverPolicies;
         _files = files ?? throw new ArgumentNullException(nameof(files));
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
         _time = time ?? throw new ArgumentNullException(nameof(time));
@@ -98,6 +102,21 @@ public sealed class ServiceLoop : ISettingsControl, IDisposable
     public EffectiveSettings Settings { get; private set; }
 
     public SavedSettings Saved => new(_pc, _local, _pc.Management?.Mode == ManagementMode.Managed ? _fetcher?.Current?.Locks : null);
+
+    /// <summary>설치한 정책 서명 공개 키에서 정책이 폐기한 키를 뺀 것. 원격 명령 확인에 쓴다.</summary>
+    public TrustedKeys PolicyKeys => new TrustedKeys(_files.LoadKeys(), []).WithRevoked(new PolicyStore(_files.PolicyDirectory).LoadRevoked());
+
+    /// <summary>다음 틱에서 정책을 바로 확인하고 다시 적용한다(서버가 새 정책을 내려줬을 때). 다른 스레드에서 불러도 된다.</summary>
+    public void RequestPolicyRefresh() => Interlocked.Exchange(ref _refreshRequested, 1);
+
+    /// <summary>원격 명령 "다시 적용". 자동 주기와 같이 확인 창 없이 확정한다.</summary>
+    public async Task<CycleResult> ReapplyAsync(CancellationToken cancellationToken)
+    {
+        using (Debouncer.BeginApply())
+        {
+            return await Engine.RunCycleAsync(CycleTrigger.Automatic, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     public PrimaryHealthState Health { get; private set; } = PrimaryHealthState.Unknown;
 
@@ -139,13 +158,16 @@ public sealed class ServiceLoop : ISettingsControl, IDisposable
         var management = _pc.Management;
         if (management?.Mode == ManagementMode.Managed)
         {
-            if (string.IsNullOrWhiteSpace(management.Group) || string.IsNullOrWhiteSpace(management.PolicyUrl))
+            var source = !string.IsNullOrWhiteSpace(management.ServerUrl) && _serverPolicies is not null
+                ? _serverPolicies
+                : string.IsNullOrWhiteSpace(management.PolicyUrl) ? null : _sourceFor(management.PolicyUrl);
+            if (string.IsNullOrWhiteSpace(management.Group) || source is null)
             {
-                _log("관리 모드인데 정책 그룹이나 정책 주소가 없어 정책을 받을 수 없습니다.");
+                _log("관리 모드인데 정책 그룹이나 정책 주소(서버 주소)가 없어 정책을 받을 수 없습니다.");
             }
             else
             {
-                _fetcher = new PolicyFetcher(_sourceFor(management.PolicyUrl), new PolicyStore(_files.PolicyDirectory), new TrustedKeys(_files.LoadKeys(), []), management.Group);
+                _fetcher = new PolicyFetcher(source, new PolicyStore(_files.PolicyDirectory), new TrustedKeys(_files.LoadKeys(), []), management.Group);
                 _fetcher.LoadStored();
             }
         }
@@ -169,7 +191,7 @@ public sealed class ServiceLoop : ISettingsControl, IDisposable
         }
 
         var changed = Debouncer.TryTake();
-        var due = now >= _nextRefresh;
+        var due = now >= _nextRefresh | Interlocked.Exchange(ref _refreshRequested, 0) == 1;
         if (!changed && !due)
         {
             return;

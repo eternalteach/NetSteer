@@ -1,0 +1,200 @@
+@page "/devices"
+@attribute [Authorize]
+@inherits AdminPage
+
+<PageTitle>PC - NetSteer</PageTitle>
+<h1>PC</h1>
+
+<div class="row">
+    <label>그룹
+        <select @bind="Group">
+            <option value="">전체</option>
+            @foreach (var g in groups)
+            {
+                <option value="@g.Id">@g.Name (@g.Id)</option>
+            }
+        </select>
+    </label>
+    <label>이름·id <input @bind="Text" @bind:event="oninput" placeholder="일부만 넣어도 됩니다" /></label>
+    <label>접속
+        <select @bind="OnlineText">
+            <option value="">전체</option>
+            <option value="true">최근 5분 안</option>
+            <option value="false">5분 넘게 없음</option>
+        </select>
+    </label>
+    <label>적용 결과
+        <select @bind="ProblemText">
+            <option value="">전체</option>
+            <option value="true">오류·충돌</option>
+            <option value="false">정상</option>
+        </select>
+    </label>
+    <label>정책 버전
+        <select @bind="VersionText">
+            <option value="">전체</option>
+            @foreach (var v in all.Select(r => r.Device.PolicyVersion).Distinct().Order())
+            {
+                <option value="@v">@v</option>
+            }
+        </select>
+    </label>
+    <label>대표망
+        <select @bind="Primary">
+            <option value="">전체</option>
+            @foreach (var p in all.Select(r => r.Report?.PrimaryNetworkId).OfType<string>().Distinct().Order())
+            {
+                <option value="@p">@p</option>
+            }
+        </select>
+    </label>
+    <label>드라이버
+        <select @bind="DriverText">
+            <option value="">전체</option>
+            @foreach (var c in Labels.DriverStates)
+            {
+                <option value="@c.Value">@c.Label</option>
+            }
+        </select>
+    </label>
+</div>
+
+<p class="muted" id="device-count">@Shown.Count 대 / 전체 @all.Count 대</p>
+
+<table id="devices">
+    <thead>
+        <tr>
+            @if (CanEdit)
+            {
+                <th></th>
+            }
+            <th><button @onclick="() => SortBy(DeviceSort.Name)">이름@(Arrow(DeviceSort.Name))</button></th>
+            <th><button @onclick="() => SortBy(DeviceSort.Group)">그룹@(Arrow(DeviceSort.Group))</button></th>
+            <th><button @onclick="() => SortBy(DeviceSort.LastSeen)">마지막 접속@(Arrow(DeviceSort.LastSeen))</button></th>
+            <th><button @onclick="() => SortBy(DeviceSort.PolicyVersion)">정책 버전@(Arrow(DeviceSort.PolicyVersion))</button></th>
+            <th><button @onclick="() => SortBy(DeviceSort.Primary)">대표망@(Arrow(DeviceSort.Primary))</button></th>
+            <th><button @onclick="() => SortBy(DeviceSort.Result)">적용 결과@(Arrow(DeviceSort.Result))</button></th>
+            <th><button @onclick="() => SortBy(DeviceSort.Driver)">드라이버@(Arrow(DeviceSort.Driver))</button></th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var d in Shown)
+        {
+            <tr>
+                @if (CanEdit)
+                {
+                    <td><input type="checkbox" checked="@selected.Contains(d.Device.Id)" @onchange="e => Toggle(d.Device.Id, e.Value is true)" aria-label="명령 대상" /></td>
+                }
+                <td><a href="devices/@d.Device.Id">@d.Device.Name</a>@(d.Device.Pilot ? " (시범)" : "")</td>
+                <td>@d.Device.GroupId</td>
+                <td><span class="@(d.Online(Now) ? "ok" : "muted")"><When At="d.Device.LastSeenAt" Empty="접속 없음" /></span></td>
+                <td>@d.Device.PolicyVersion</td>
+                <td>@(d.Report?.PrimaryNetworkId ?? "-")@(d.Report?.PrimaryManagedByVpn == true ? " (VPN)" : "")</td>
+                <td class="@(d.HasProblem ? "bad" : "")">@d.Result</td>
+                <td>@Labels.Driver(d.Report?.DriverState)</td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@if (CanEdit)
+{
+    <h2>여러 PC에 명령</h2>
+    <Notice Error="@Error" Details="@Details" Done="@Done" />
+    @if (selected.Count == 0)
+    {
+        <p class="muted">위 목록에서 같은 그룹의 PC를 골라 표시하세요.</p>
+    }
+    else if (SelectedGroups.Count > 1)
+    {
+        <p class="bad">명령은 한 그룹 안의 PC에만 보낼 수 있습니다. 지금 @string.Join(", ", SelectedGroups) 그룹이 섞여 있습니다.</p>
+    }
+    else
+    {
+        <div class="row">
+            <label>명령
+                <select @bind="kind">
+                    @foreach (var c in Labels.CommandKinds)
+                    {
+                        <option value="@c.Value">@c.Label</option>
+                    }
+                </select>
+            </label>
+            <span>PC @selected.Count 대</span>
+        </div>
+        <p>관리자 PC에서 서명하세요(기본 10분 안에 써야 하는 명령입니다):</p>
+        <pre id="command-line">@SigningLines.Command(kind, SelectedGroups[0], selected.Order())</pre>
+        <SignedUpload Busy="Busy" NeedsCode="selected.Count > 1" Button="명령 올리기" OnUpload="UploadAsync" />
+    }
+}
+
+@code {
+    private List<DeviceRow> all = [];
+    private List<Data.DeviceGroup> groups = [];
+    private readonly HashSet<Guid> selected = [];
+    private DeviceSort sort = DeviceSort.Name;
+    private bool descending;
+    private NetSteer.Contracts.Signing.CommandKind kind;
+
+    [SupplyParameterFromQuery(Name = "group")]
+    private string? Group { get; set; }
+
+    [SupplyParameterFromQuery(Name = "online")]
+    private string? OnlineText { get; set; }
+
+    [SupplyParameterFromQuery(Name = "problem")]
+    private string? ProblemText { get; set; }
+
+    private string? Text { get; set; }
+
+    private string? VersionText { get; set; }
+
+    private string? Primary { get; set; }
+
+    private string? DriverText { get; set; }
+
+    private DeviceFilter Filter => new()
+    {
+        Group = Group,
+        Text = Text,
+        Online = bool.TryParse(OnlineText, out var o) ? o : null,
+        Problem = bool.TryParse(ProblemText, out var p) ? p : null,
+        PolicyVersion = long.TryParse(VersionText, NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : null,
+        Primary = Primary,
+        Driver = Enum.TryParse<DriverState>(DriverText, out var s) ? s : null,
+    };
+
+    private IReadOnlyList<DeviceRow> Shown => DeviceList.Apply(all, Filter, sort, descending, Now);
+
+    private List<string> SelectedGroups => [.. all.Where(r => selected.Contains(r.Device.Id)).Select(r => r.Device.GroupId).Distinct().Order()];
+
+    protected override async Task LoadAsync()
+    {
+        all = await QueryAsync(q => q.DevicesAsync());
+        groups = await QueryAsync(q => q.GroupsAsync());
+        selected.IntersectWith(all.Select(r => r.Device.Id));
+    }
+
+    private void SortBy(DeviceSort column)
+    {
+        descending = sort == column && !descending;
+        sort = column;
+    }
+
+    private string Arrow(DeviceSort column) => sort != column ? "" : descending ? " ▼" : " ▲";
+
+    private void Toggle(Guid id, bool on)
+    {
+        if (on)
+        {
+            selected.Add(id);
+        }
+        else
+        {
+            selected.Remove(id);
+        }
+    }
+
+    private Task<bool> UploadAsync(SignedUpload.Submission submission) =>
+        ActAsync((a, u) => a.UploadCommandAsync(u, submission.Code, submission.Envelope), "명령을 올렸습니다. PC가 다음 체크인(1분 안팎)에 받습니다.");
+}

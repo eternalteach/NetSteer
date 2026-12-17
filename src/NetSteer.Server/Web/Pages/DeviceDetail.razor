@@ -1,0 +1,218 @@
+@page "/devices/{Id:guid}"
+@attribute [Authorize]
+@inherits AdminPage
+@inject ServerOptions Options
+
+<PageTitle>@(row?.Device.Name ?? "PC") - NetSteer</PageTitle>
+<p><a href="devices">← PC 목록</a></p>
+
+@if (row is null)
+{
+    <h1>PC</h1>
+    <p>없는 PC입니다.</p>
+}
+else
+{
+    var d = row.Device;
+    var r = row.Report;
+    <h1>@d.Name</h1>
+    <Notice Error="@Error" Details="@Details" Done="@Done" />
+
+    <table>
+        <tbody>
+            <tr><th>id</th><td><code>@d.Id</code></td><th>그룹</th><td><a href="groups/@d.GroupId">@d.GroupId</a></td></tr>
+            <tr><th>상태</th><td>@Labels.Enroll(d.State)@(d.Pilot ? ", 시범 PC" : "")</td><th>마지막 접속</th><td><When At="d.LastSeenAt" Empty="접속 없음" /></td></tr>
+            <tr><th>정책 버전</th><td>@d.PolicyVersion</td><th>적용 결과</th><td class="@(row.HasProblem ? "bad" : "")">@row.Result</td></tr>
+            <tr><th>대표망</th><td>@(r?.PrimaryNetworkId ?? "-")@(r?.PrimaryManagedByVpn == true ? " (VPN이 정함)" : "")</td><th>드라이버</th><td>@Labels.Driver(r?.DriverState)</td></tr>
+            <tr><th>Windows</th><td>@(r?.WindowsVersion ?? "-")</td><th>에이전트</th><td>@(r?.AgentVersion ?? "-")</td></tr>
+            <tr><th>등록</th><td><When At="d.EnrolledAt" />@(d.DecidedBy is null ? "" : $", {Labels.Enroll(d.State)}: {d.DecidedBy}")</td><th>인증서 만료</th><td><When At="d.CertificateExpiresAt" /></td></tr>
+        </tbody>
+    </table>
+
+    @if (CanEdit)
+    {
+        <div class="row">
+            @if (d.State == EnrollState.Pending)
+            {
+                <button class="primary" disabled="@Busy" @onclick="() => ActAsync((a, u) => a.ApproveDeviceAsync(u, d.Id), Approved)">승인</button>
+                <button disabled="@Busy" @onclick="() => ActAsync((a, u) => a.RejectDeviceAsync(u, d.Id), Rejected)">거절</button>
+            }
+            @if (d.State == EnrollState.Approved)
+            {
+                <button disabled="@Busy" @onclick="() => ActAsync((a, u) => a.SetPilotAsync(u, d.Id, !d.Pilot), d.Pilot ? PilotOff : PilotOn)">@(d.Pilot ? "시범 PC에서 빼기" : "시범 PC로 정하기")</button>
+                @if (confirmRevoke)
+                {
+                    <span class="bad">폐기하면 이 PC의 인증서가 더는 서버에 접속하지 못하고, 다시 쓰려면 새로 등록해야 합니다.</span>
+                    <button class="danger" disabled="@Busy" @onclick="RevokeAsync">폐기 확인</button>
+                    <button @onclick="() => confirmRevoke = false">취소</button>
+                }
+                else
+                {
+                    <button class="danger" @onclick="() => confirmRevoke = true">PC 폐기</button>
+                }
+            }
+        </div>
+    }
+
+    @if (row.ReportUnreadable)
+    {
+        <p class="bad">마지막 보고를 읽을 수 없습니다.</p>
+    }
+    else if (r is null)
+    {
+        <p class="muted">아직 상태 보고가 없습니다.</p>
+    }
+    else
+    {
+        <h2>오류</h2>
+        @if (r.Errors.Count == 0)
+        {
+            <p class="muted">없습니다.</p>
+        }
+        else
+        {
+            <ul class="bad">
+                @foreach (var e in r.Errors)
+                {
+                    <li>@e</li>
+                }
+            </ul>
+        }
+
+        <h2>어댑터</h2>
+        <p class="muted">PC는 Wi-Fi 이름과 IP 주소를 보내지 않습니다. 어떤 종류의 어댑터가 어느 망과 일치했는지만 봅니다.</p>
+        <table>
+            <thead><tr><th>종류</th><th>일치한 망</th><th>연결</th><th>식별</th></tr></thead>
+            <tbody>
+                @foreach (var a in r.Adapters)
+                {
+                    <tr>
+                        <td>@Labels.Adapter(a.Kind)</td>
+                        <td>@(a.NetworkId ?? "-")</td>
+                        <td>@(a.IsUp ? "연결됨" : "끊김")</td>
+                        <td>@(a.NetworkId is null ? "-" : a.StrongIdentification ? "강한 식별" : "약한 식별")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+
+        <h2>규칙 상태</h2>
+        <table>
+            <thead><tr><th>규칙</th><th>상태</th><th>망</th><th>이유</th></tr></thead>
+            <tbody>
+                @foreach (var rule in r.Rules)
+                {
+                    <tr>
+                        <td>@rule.Rule</td>
+                        <td class="@(rule.State == NetSteer.Core.Planning.RuleState.Conflict ? "bad" : "")">@Labels.Rule(rule.State)</td>
+                        <td>@(rule.NetworkId ?? "-")</td>
+                        <td>@rule.Reason</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+
+        <h2>진단</h2>
+        @if (r.Diagnostics.Count == 0)
+        {
+            <p class="muted">아직 진단 결과가 없습니다. 아래에서 [환경 진단] 명령을 보낼 수 있습니다.</p>
+        }
+        else
+        {
+            <table>
+                <thead><tr><th>항목</th><th>결과</th><th>내용</th></tr></thead>
+                <tbody>
+                    @foreach (var check in r.Diagnostics)
+                    {
+                        <tr><td>@check.Check</td><td class="@(check.Passed ? "ok" : "bad")">@(check.Passed ? "통과" : "실패")</td><td>@check.Detail</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+
+    <h2>적용 이력</h2>
+    <p class="muted">내용이 바뀐 보고만 남고, @Options.StatusRetentionDays 일이 지나면 지웁니다. 최근 20개.</p>
+    <table>
+        <thead><tr><th>받은 시각</th><th>정책 버전</th><th>대표망</th><th>오류</th><th>충돌</th></tr></thead>
+        <tbody>
+            @foreach (var h in history)
+            {
+                <tr>
+                    <td><When At="h.At" /></td>
+                    <td>@(h.Report?.PolicyVersion.ToString(CultureInfo.InvariantCulture) ?? "-")</td>
+                    <td>@(h.Report?.PrimaryNetworkId ?? "-")</td>
+                    <td>@(h.Report?.Errors.Count ?? 0)</td>
+                    <td>@(h.Report?.Rules.Count(x => x.State == NetSteer.Core.Planning.RuleState.Conflict) ?? 0)</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    <h2>명령</h2>
+    <table>
+        <thead><tr><th>명령</th><th>올린 사람</th><th>기한</th><th>전달</th><th>결과</th></tr></thead>
+        <tbody>
+            @foreach (var c in commands)
+            {
+                <tr>
+                    <td>@Labels.Command(c.Command.Kind)</td>
+                    <td>@c.Command.CreatedBy, <When At="c.Command.CreatedAt" /></td>
+                    <td><When At="c.Command.ExpiresAt" /></td>
+                    <td><When At="c.Target.DeliveredAt" Empty="아직" /></td>
+                    <td class="@(c.Target.Succeeded == false ? "bad" : "")">@(c.Target.Succeeded switch { true => "성공", false => "실패", null => "-" })@(c.Target.Detail is null ? "" : $": {c.Target.Detail}")</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    @if (CanEdit && d.State == EnrollState.Approved)
+    {
+        <h3>명령 보내기</h3>
+        <div class="row">
+            <label>명령
+                <select @bind="kind">
+                    @foreach (var c in Labels.CommandKinds)
+                    {
+                        <option value="@c.Value">@c.Label</option>
+                    }
+                </select>
+            </label>
+        </div>
+        <p>관리자 PC에서 서명한 뒤 서명본을 올리세요(기본 10분 안에 써야 하는 명령입니다):</p>
+        <pre id="command-line">@SigningLines.Command(kind, d.GroupId, [d.Id])</pre>
+        <SignedUpload Busy="Busy" Button="명령 올리기" OnUpload="UploadAsync" />
+    }
+}
+
+@code {
+    private const string Approved = "승인했습니다. PC가 다음 확인 때 인증서를 받습니다.";
+    private const string Rejected = "거절했습니다.";
+    private const string PilotOn = "시범 PC로 정했습니다. 새 정책을 그룹에서 먼저 받습니다.";
+    private const string PilotOff = "시범 PC에서 뺐습니다.";
+
+    private DeviceRow? row;
+    private IReadOnlyList<HistoryRow> history = [];
+    private IReadOnlyList<CommandRow> commands = [];
+    private NetSteer.Contracts.Signing.CommandKind kind;
+    private bool confirmRevoke;
+
+    [Parameter]
+    public Guid Id { get; set; }
+
+    protected override async Task LoadAsync()
+    {
+        row = await QueryAsync(q => q.DeviceAsync(Id));
+        history = await QueryAsync(q => q.HistoryAsync(Id));
+        commands = await QueryAsync(q => q.CommandsAsync(Id));
+    }
+
+    private async Task RevokeAsync()
+    {
+        confirmRevoke = false;
+        await ActAsync((a, u) => a.RevokeDeviceAsync(u, Id), "폐기했습니다. 이 PC는 더 접속하지 못합니다.");
+    }
+
+    private Task<bool> UploadAsync(SignedUpload.Submission submission) =>
+        ActAsync((a, u) => a.UploadCommandAsync(u, submission.Code, submission.Envelope), "명령을 올렸습니다. PC가 다음 체크인(1분 안팎)에 받습니다.");
+}

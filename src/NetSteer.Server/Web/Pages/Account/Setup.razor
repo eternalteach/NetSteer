@@ -1,0 +1,143 @@
+@page "/setup"
+@layout AccountLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@inject FirstAdminSetup FirstAdmin
+@inject SignInManager<AdminUser> SignIn
+
+<PageTitle>첫 관리자 만들기 - NetSteer</PageTitle>
+
+<h2>첫 관리자 만들기</h2>
+<Notice Error="@error" Details="@details" />
+
+@if (recoveryCodes is not null)
+{
+    <p>관리자 계정을 만들고 로그인했습니다. 아래 복구 코드는 휴대폰을 잃어버렸을 때 인증 코드 대신 한 번씩 쓸 수 있습니다. 지금 한 번만 보여주니 안전한 곳에 적어 두세요.</p>
+    <pre id="recovery-codes">@string.Join(Environment.NewLine, recoveryCodes)</pre>
+    <p><a href="/">적어 두었습니다. 관리 화면으로</a></p>
+}
+else if (!open)
+{
+    <p>@FirstAdminSetup.Closed</p>
+    <p><a href="login">로그인</a></p>
+}
+else if (enrollment is not null)
+{
+    <p>휴대폰 인증 앱으로 QR 코드를 찍거나 키를 넣고, 비밀번호와 앱에 보이는 6자리를 넣으세요.</p>
+    <div class="qr">@((MarkupString)QrCode.Svg(enrollment.Uri))</div>
+    <p>키: <code id="totp-key">@enrollment.Key</code></p>
+    <EditForm Model="Complete" FormName="complete" OnSubmit="CompleteAsync">
+        <InputText type="hidden" @bind-Value="Complete!.SetupCode" />
+        <InputText type="hidden" @bind-Value="Complete!.UserName" />
+        <p>아이디: <strong>@Complete!.UserName</strong></p>
+        <label>비밀번호(@UserAdminService.MinPasswordLength 자 이상) <InputText type="password" @bind-Value="Complete!.Password" autocomplete="new-password" /></label>
+        <label>비밀번호 확인 <InputText type="password" @bind-Value="Complete!.Confirm" autocomplete="new-password" /></label>
+        <label>인증 앱 코드 <InputText @bind-Value="Complete!.Code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" /></label>
+        <button type="submit" class="primary">관리자 만들기</button>
+    </EditForm>
+}
+else
+{
+    <p>서버를 처음 시작할 때 서버 콘솔(로그)에 나온 일회용 설치 코드를 넣으세요. 관리자 계정이 생기면 이 화면은 닫힙니다.</p>
+    <EditForm Model="Start" FormName="start" OnSubmit="StartAsync">
+        <label>설치 코드 <InputText @bind-Value="Start!.SetupCode" autocomplete="off" /></label>
+        <label>아이디 <InputText @bind-Value="Start!.UserName" autocomplete="username" /></label>
+        <button type="submit" class="primary">다음</button>
+    </EditForm>
+}
+
+@code {
+    private bool open;
+    private string? error;
+    private IReadOnlyList<string> details = [];
+    private TotpEnrollment? enrollment;
+    private IReadOnlyList<string>? recoveryCodes;
+
+    [SupplyParameterFromForm(FormName = "start")]
+    private StartForm? Start { get; set; }
+
+    [SupplyParameterFromForm(FormName = "complete")]
+    private CompleteForm? Complete { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Start ??= new();
+        Complete ??= new();
+        open = await FirstAdmin.IsOpenAsync();
+    }
+
+    private async Task StartAsync()
+    {
+        if (!open)
+        {
+            return;
+        }
+
+        try
+        {
+            enrollment = await FirstAdmin.StartAsync(Start!.SetupCode, Start.UserName ?? string.Empty);
+            Complete!.SetupCode = Start.SetupCode;
+            Complete.UserName = enrollment.UserName;
+        }
+        catch (RejectedException ex)
+        {
+            error = ex.Message;
+            open = await FirstAdmin.IsOpenAsync();
+        }
+    }
+
+    private async Task CompleteAsync()
+    {
+        if (!open)
+        {
+            return;
+        }
+
+        var c = Complete!;
+        try
+        {
+            if (!string.Equals(c.Password, c.Confirm, StringComparison.Ordinal))
+            {
+                throw new RejectedException("비밀번호와 비밀번호 확인이 다릅니다.");
+            }
+
+            var (user, codes) = await FirstAdmin.CompleteAsync(c.SetupCode, c.UserName ?? string.Empty, c.Password ?? string.Empty, c.Code);
+            await SignIn.SignInAsync(user, isPersistent: false);
+            recoveryCodes = codes;
+        }
+        catch (RejectedException ex)
+        {
+            error = ex.Message;
+            details = ex.Details;
+            open = await FirstAdmin.IsOpenAsync();
+            if (open)
+            {
+                enrollment = await FirstAdmin.StartAsync(c.SetupCode, c.UserName ?? string.Empty);
+            }
+        }
+
+        c.Password = string.Empty;
+        c.Confirm = string.Empty;
+        c.Code = string.Empty;
+    }
+
+    private sealed class StartForm
+    {
+        public string? SetupCode { get; set; }
+
+        public string? UserName { get; set; }
+    }
+
+    private sealed class CompleteForm
+    {
+        public string? SetupCode { get; set; }
+
+        public string? UserName { get; set; }
+
+        public string? Password { get; set; }
+
+        public string? Confirm { get; set; }
+
+        public string? Code { get; set; }
+    }
+}

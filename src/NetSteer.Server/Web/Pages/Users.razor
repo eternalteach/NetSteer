@@ -1,0 +1,89 @@
+@page "/users"
+@attribute [Authorize]
+@inherits AdminPage
+
+<PageTitle>사용자 - NetSteer</PageTitle>
+<h1>사용자</h1>
+<Notice Error="@Error" Details="@Details" Done="@Done" />
+
+@if (CanEdit)
+{
+    <p class="row">아래 작업은 모두 인증 앱 코드를 다시 받습니다. <CodeInput @bind-Value="code" /></p>
+}
+
+<table id="users">
+    <thead><tr><th>아이디</th><th>역할</th><th>상태</th><th>인증 앱</th><th>남은 복구 코드</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var u in users)
+        {
+            <tr>
+                <td>@u.UserName</td>
+                <td>@(u.Role == Roles.Admin ? "관리자" : "보기 전용")</td>
+                <td class="@(u.Disabled || u.LockedOut ? "bad" : "")">@(u.Disabled ? "비활성화" : u.LockedOut ? "잠김" : "사용 중")</td>
+                <td>@(u.TwoFactorEnabled ? "등록됨" : "첫 로그인 때 등록")</td>
+                <td>@u.RecoveryCodesLeft</td>
+                <td>
+                    @if (CanEdit)
+                    {
+                        @if (u.LockedOut)
+                        {
+                            <button disabled="@Busy" @onclick="() => Run((a, actor, c) => a.UnlockUserAsync(actor, c, u.Id), Unlocked(u.UserName))">잠금 해제</button>
+                        }
+                        <button class="@(u.Disabled ? "" : "danger")" disabled="@Busy" @onclick="() => Run((a, actor, c) => a.SetUserDisabledAsync(actor, c, u.Id, !u.Disabled), u.Disabled ? Enabled(u.UserName) : Disabled(u.UserName))">@(u.Disabled ? "다시 쓰기" : "비활성화")</button>
+                    }
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@if (CanEdit)
+{
+    <h2>계정 만들기</h2>
+    <p class="muted">새 계정은 처음 로그인할 때 인증 앱을 등록합니다. 비밀번호는 @UserAdminService.MinPasswordLength 자 이상입니다.</p>
+    <div class="row">
+        <label>아이디 <input @bind="newName" autocomplete="off" /></label>
+        <label>비밀번호 <input type="password" @bind="newPassword" autocomplete="new-password" /></label>
+        <label>역할
+            <select @bind="newRole">
+                <option value="@Roles.Viewer">보기 전용</option>
+                <option value="@Roles.Admin">관리자</option>
+            </select>
+        </label>
+        <button class="primary" disabled="@Busy" @onclick="CreateAsync">만들기</button>
+    </div>
+}
+
+@code {
+    private IReadOnlyList<UserRow> users = [];
+    private string? code;
+    private string? newName;
+    private string? newPassword;
+    private string newRole = Roles.Viewer;
+
+    protected override async Task LoadAsync() => users = await UseAsync<UserAdminService, IReadOnlyList<UserRow>>(s => s.ListAsync());
+
+    private static string Unlocked(string name) => $"{name}의 잠금을 풀었습니다.";
+
+    private static string Enabled(string name) => $"{name}을 다시 쓸 수 있게 했습니다.";
+
+    private static string Disabled(string name) => $"{name}을 비활성화했습니다. 열려 있던 화면도 1분 안에 로그아웃됩니다.";
+
+    private async Task Run(Func<AdminActions, AdminActor, string?, Task> action, string done)
+    {
+        var c = code;
+        code = null;
+        await ActAsync((a, actor) => action(a, actor, c), done);
+    }
+
+    private async Task CreateAsync()
+    {
+        var (name, password, role) = (newName ?? string.Empty, newPassword ?? string.Empty, newRole);
+        newPassword = null;
+        await Run((a, actor, c) => a.CreateUserAsync(actor, c, name, password, role), $"{name} 계정을 만들었습니다.");
+        if (Error is null)
+        {
+            newName = null;
+        }
+    }
+}

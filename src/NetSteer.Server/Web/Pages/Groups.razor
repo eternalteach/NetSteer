@@ -1,0 +1,54 @@
+@page "/groups"
+@attribute [Authorize]
+@inherits AdminPage
+
+<PageTitle>그룹과 정책 - NetSteer</PageTitle>
+<h1>그룹과 정책</h1>
+<Notice Error="@Error" Details="@Details" Done="@Done" />
+
+<table id="groups">
+    <thead><tr><th>그룹</th><th>설명</th><th>PC</th><th>시범 PC</th><th>마지막 배포</th><th>준비한 정책</th></tr></thead>
+    <tbody>
+        @foreach (var g in groups)
+        {
+            <tr>
+                <td><a href="groups/@g.Group.Id">@g.Group.Name</a> <code>@g.Group.Id</code></td>
+                <td>@g.Group.Description</td>
+                <td>@g.Devices</td>
+                <td>@g.Pilots</td>
+                <td>@(g.Latest is { } r ? $"버전 {r.Version} ({Labels.Stage(r.Stage)})" : "없음")</td>
+                <td>@(g.Draft is { } d ? $"버전 {d.Version}, 서명 기다림" : "-")</td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@if (CanEdit)
+{
+    <h2>그룹 만들기</h2>
+    <p class="muted">그룹 id는 서명된 정책과 PC 설치에 들어가므로 만든 뒤 바꿀 수 없습니다.</p>
+    <div class="row">
+        <label>id(영문 소문자, 숫자, -) <input @bind="newId" placeholder="office-a" /></label>
+        <label>이름 <input @bind="newName" /></label>
+        <label>설명 <input @bind="newDescription" /></label>
+        <button class="primary" disabled="@Busy" @onclick="CreateAsync">만들기</button>
+    </div>
+}
+
+@code {
+    private IReadOnlyList<GroupSummary> groups = [];
+    private string? newId;
+    private string? newName;
+    private string? newDescription;
+
+    protected override async Task LoadAsync() => groups = await QueryAsync(q => q.GroupSummariesAsync());
+
+    private async Task CreateAsync()
+    {
+        var (id, name, description) = (newId?.Trim() ?? string.Empty, newName ?? string.Empty, newDescription);
+        if (await ActAsync((a, u) => a.CreateGroupAsync(u, id, name, description), $"그룹 {id}을 만들었습니다."))
+        {
+            newId = newName = newDescription = null;
+        }
+    }
+}

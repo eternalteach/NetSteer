@@ -43,7 +43,46 @@ public sealed record CheckInResponse
 {
     public SignedEnvelope? Policy { get; init; }
     public IReadOnlyList<SignedEnvelope> Commands { get; init; } = [];
-    public int NextCheckInSeconds { get; init; } = 900;
+    public int NextCheckInSeconds { get; init; } = DefaultCheckInSeconds;
+
+    /// <summary>설계: 에이전트는 1분마다 접속한다.</summary>
+    public const int DefaultCheckInSeconds = 60;
+}
+
+/// <summary>등록 요청. 장치 인증서 없이 보낸다. Csr은 PC가 만든 키로 서명한 PKCS#10(PEM)이다.</summary>
+public sealed record EnrollRequest(string Token, string DeviceName, string Csr);
+
+public enum EnrollState { Pending, Approved, Rejected, Revoked }
+
+public sealed record EnrollResponse(Guid DeviceId, EnrollState State);
+
+/// <summary>
+/// 승인 여부 확인. 등록 때 보낸 키로 <see cref="EnrollmentProof.Bytes"/>에 서명해, 그 키를 가진 PC만 자기 상태와 인증서를 받는다.
+/// </summary>
+public sealed record EnrollStatusRequest(Guid DeviceId, DateTimeOffset Timestamp, string Signature);
+
+public sealed record EnrollStatusResponse(EnrollState State)
+{
+    /// <summary>승인됐을 때 장치 인증서(PEM).</summary>
+    public string? Certificate { get; init; }
+
+    /// <summary>장치 인증서를 발급한 서버의 장치 CA 인증서(PEM).</summary>
+    public string? IssuerCertificate { get; init; }
+}
+
+/// <summary>장치 인증서 갱신. 상호 TLS로 보낸다.</summary>
+public sealed record RenewRequest(string Csr);
+
+public sealed record RenewResponse(string Certificate, string IssuerCertificate);
+
+/// <summary>등록 상태 확인에 서명하는 내용. 시각이 들어가 있어 오래된 서명을 다시 쓰지 못한다.</summary>
+public static class EnrollmentProof
+{
+    public static readonly TimeSpan MaxSkew = TimeSpan.FromMinutes(5);
+
+    public static byte[] Bytes(Guid deviceId, DateTimeOffset timestamp) =>
+        System.Text.Encoding.UTF8.GetBytes(
+            string.Create(System.Globalization.CultureInfo.InvariantCulture, $"netsteer.enroll-status/1\n{deviceId:D}\n{timestamp.ToUniversalTime():O}"));
 }
 
 /// <summary>에이전트 메시지용 JSON 설정(설정 파일과 같은 규칙).</summary>

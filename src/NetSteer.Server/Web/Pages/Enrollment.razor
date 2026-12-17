@@ -1,0 +1,208 @@
+@page "/enrollment"
+@attribute [Authorize]
+@inherits AdminPage
+@inject Agent.ServerCertificate Certificate
+
+<PageTitle>등록 - NetSteer</PageTitle>
+<h1>등록</h1>
+<Notice Error="@Error" Details="@Details" Done="@Done" />
+
+<h2>서버 확인 값</h2>
+<p>PC 설치(MSI)에 넣는 값입니다. PC는 이 값으로 진짜 서버인지 확인합니다@(Certificate.SelfSigned ? "(자체 서명 인증서)" : "").</p>
+<pre id="fingerprint">@Certificate.Fingerprint</pre>
+
+<h2>등록 토큰</h2>
+@if (newToken is not null)
+{
+    <div class="notice done">
+        <p>새 토큰입니다. <strong>지금 한 번만 보여줍니다.</strong> 서버에는 원문이 남지 않습니다.</p>
+        <div class="secret" id="new-token">@newToken</div>
+        <p><button @onclick="() => newToken = null">적어 두었습니다. 숨기기</button></p>
+    </div>
+}
+@if (CanEdit)
+{
+    <div class="row">
+        <label>그룹
+            <select @bind="tokenGroup">
+                <option value=""></option>
+                @foreach (var g in groups)
+                {
+                    <option value="@g.Id">@g.Name (@g.Id)</option>
+                }
+            </select>
+        </label>
+        <label>유효 시간
+            <select @bind="tokenHours">
+                <option value="1">1시간</option>
+                <option value="24">1일</option>
+                <option value="72">3일</option>
+                <option value="168">7일</option>
+                <option value="720">30일</option>
+            </select>
+        </label>
+        <label>사용 횟수 <input type="number" min="1" max="@Agent.EnrollmentService.MaxTokenUses" @bind="tokenUses" /></label>
+        <CodeInput @bind-Value="tokenCode" />
+        <button class="primary" disabled="@Busy" @onclick="CreateTokenAsync">토큰 만들기</button>
+    </div>
+}
+<table id="tokens">
+    <thead><tr><th>그룹</th><th>만든 사람</th><th>기한</th><th>남은 횟수</th><th>상태</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var t in tokens)
+        {
+            var usable = t.RevokedAt is null && t.ExpiresAt > Now && t.UsesLeft > 0;
+            <tr>
+                <td>@t.GroupId</td>
+                <td>@t.CreatedBy, <When At="t.CreatedAt" /></td>
+                <td><When At="t.ExpiresAt" /></td>
+                <td>@t.UsesLeft</td>
+                <td>@(t.RevokedAt is not null ? "폐기됨" : t.ExpiresAt <= Now ? "기한 지남" : t.UsesLeft <= 0 ? "다 씀" : "쓸 수 있음")</td>
+                <td>
+                    @if (CanEdit && usable)
+                    {
+                        <button class="link danger" disabled="@Busy" @onclick="() => ActAsync((a, u) => a.RevokeTokenAsync(u, t.Id), TokenRevoked)">폐기</button>
+                    }
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+<h2>승인 대기 PC</h2>
+@if (pending.Count == 0)
+{
+    <p class="muted">없습니다.</p>
+}
+else
+{
+    <table id="pending">
+        <thead><tr><th>PC</th><th>그룹</th><th>id</th><th>요청</th><th></th></tr></thead>
+        <tbody>
+            @foreach (var p in pending)
+            {
+                <tr>
+                    <td>@p.Device.Name</td>
+                    <td>@p.Device.GroupId</td>
+                    <td><code>@p.Device.Id</code></td>
+                    <td><When At="p.Device.EnrolledAt" /></td>
+                    <td>
+                        @if (CanEdit)
+                        {
+                            <button class="primary" disabled="@Busy" @onclick="() => ActAsync((a, u) => a.ApproveDeviceAsync(u, p.Device.Id), Approved)">승인</button>
+                            <button disabled="@Busy" @onclick="() => ActAsync((a, u) => a.RejectDeviceAsync(u, p.Device.Id), Rejected)">거절</button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+<h2>서명 키</h2>
+<p class="muted">관리자 PC의 TPM에서 만든 정책·명령 서명 공개 키입니다. 서버는 이 키로 서명을 확인만 하고, 개인 키는 받지 않습니다.</p>
+<table id="keys">
+    <thead><tr><th>이름</th><th>키 id</th><th>등록</th><th>상태</th><th></th></tr></thead>
+    <tbody>
+        @foreach (var k in keys)
+        {
+            <tr>
+                <td>@k.Name</td>
+                <td><code>@k.KeyId</code></td>
+                <td>@k.AddedBy, <When At="k.AddedAt" /></td>
+                <td>@(k.RevokedAt is { } at ? $"폐기됨({When.Format(at)})" : "사용 중")</td>
+                <td>
+                    @if (CanEdit && k.RevokedAt is null)
+                    {
+                        if (revoking == k.KeyId)
+                        {
+                            <span class="bad">이 키로 서명한 새 정책·명령을 받지 않습니다.</span>
+                            <CodeInput @bind-Value="revokeCode" />
+                            <button class="danger" disabled="@Busy" @onclick="() => RevokeKeyAsync(k.KeyId)">폐기 확인</button>
+                            <button @onclick="() => revoking = null">취소</button>
+                        }
+                        else
+                        {
+                            <button class="link danger" @onclick="() => revoking = k.KeyId">폐기</button>
+                        }
+                    }
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+@if (CanEdit)
+{
+    <h3>키 등록</h3>
+    <p class="muted">관리자 PC에서 <code>netsteer-policy keygen</code>이 만든 .pub 파일 내용을 붙여 넣으세요.</p>
+    <div class="row">
+        <label>이름 <input @bind="keyName" placeholder="보안팀 PC 1" /></label>
+    </div>
+    <textarea @bind="keyText" aria-label="공개 키"></textarea>
+    <div class="row">
+        <CodeInput @bind-Value="keyCode" />
+        <button class="primary" disabled="@Busy" @onclick="AddKeyAsync">키 등록</button>
+    </div>
+}
+
+@code {
+    private const string Approved = "승인했습니다. PC가 다음 확인 때 인증서를 받습니다.";
+    private const string Rejected = "거절했습니다.";
+    private const string TokenRevoked = "토큰을 폐기했습니다.";
+
+    private List<Data.DeviceGroup> groups = [];
+    private List<Data.EnrollmentToken> tokens = [];
+    private List<DeviceRow> pending = [];
+    private List<Data.AdminSigningKey> keys = [];
+    private string? newToken;
+    private string? tokenGroup;
+    private int tokenHours = 24;
+    private int tokenUses = 1;
+    private string? tokenCode;
+    private string? keyName;
+    private string? keyText;
+    private string? keyCode;
+    private string? revoking;
+    private string? revokeCode;
+
+    protected override async Task LoadAsync()
+    {
+        groups = await QueryAsync(q => q.GroupsAsync());
+        tokens = await QueryAsync(q => q.TokensAsync());
+        pending = await QueryAsync(q => q.DevicesAsync(EnrollState.Pending));
+        keys = await QueryAsync(q => q.KeysAsync());
+    }
+
+    private async Task CreateTokenAsync()
+    {
+        var (code, group, hours, uses) = (tokenCode, tokenGroup ?? string.Empty, tokenHours, tokenUses);
+        tokenCode = null;
+        newToken = null;
+        string? created = null;
+        if (await ActAsync(async (a, u) => created = (await a.CreateTokenAsync(u, code, group, TimeSpan.FromHours(hours), uses)).Token,
+            $"그룹 {group}의 등록 토큰을 만들었습니다."))
+        {
+            newToken = created;
+        }
+    }
+
+    private async Task AddKeyAsync()
+    {
+        var (code, name, text) = (keyCode, keyName ?? string.Empty, keyText ?? string.Empty);
+        keyCode = null;
+        if (await ActAsync((a, u) => a.AddKeyAsync(u, code, name, text), $"서명 키 {name}을 등록했습니다."))
+        {
+            keyName = keyText = null;
+        }
+    }
+
+    private async Task RevokeKeyAsync(string keyId)
+    {
+        var code = revokeCode;
+        revokeCode = null;
+        if (await ActAsync((a, u) => a.RevokeKeyAsync(u, code, keyId), "서명 키를 폐기했습니다. 그룹마다 남은 키로 \"키 교체\" 정책을 배포하세요([그룹과 정책]에서 키 교체 정책 준비)."))
+        {
+            revoking = null;
+        }
+    }
+}

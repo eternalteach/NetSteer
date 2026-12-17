@@ -1,0 +1,374 @@
+@page "/groups/{GroupId}"
+@attribute [Authorize]
+@inherits AdminPage
+
+<PageTitle>@GroupId 정책 - NetSteer</PageTitle>
+<p><a href="groups">← 그룹 목록</a></p>
+
+@if (group is null)
+{
+    <h1>그룹</h1>
+    <p>없는 그룹입니다.</p>
+}
+else
+{
+    <h1>@group.Group.Name <code>@group.Group.Id</code></h1>
+    <p class="muted">승인된 PC @group.Devices 대, 시범 PC @group.Pilots 대. 새 정책은 시범 PC가 있으면 시범 PC에 먼저 가고, [전체 배포]를 누르면 나머지 PC가 받습니다.</p>
+    <Notice Error="@Error" Details="@Details" Done="@Done" />
+
+    <h2>배포</h2>
+    @if (releases.Count == 0)
+    {
+        <p class="muted">아직 배포한 정책이 없습니다.</p>
+    }
+    else
+    {
+        <table id="releases">
+            <thead><tr><th>버전</th><th>받는 PC</th><th>서명 키</th><th>배포</th><th>전체 배포</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var r in releases)
+                {
+                    <tr>
+                        <td>@r.Version</td>
+                        <td>@Labels.Stage(r.Stage)</td>
+                        <td><code>@r.KeyId</code></td>
+                        <td>@r.DeployedBy, <When At="r.DeployedAt" /></td>
+                        <td>
+                            @if (r.Stage == Data.ReleaseStage.All)
+                            {
+                                @(r.PromotedBy is null ? "처음부터 전체" : $"{r.PromotedBy}, {When.Format(r.PromotedAt!.Value)}")
+                            }
+                            else if (CanEdit && r.Version == releases[0].Version)
+                            {
+                                <div class="row">
+                                    <CodeInput @bind-Value="promoteCode" />
+                                    <button class="primary" disabled="@Busy" @onclick="() => PromoteAsync(r.Version)">전체 배포</button>
+                                </div>
+                            }
+                            else
+                            {
+                                <span class="muted">시범 중</span>
+                            }
+                        </td>
+                        <td><a href="download/release/@r.GroupId/@r.Version" download>서명본 받기</a></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <h2>서명할 정책</h2>
+    @if (draft is null)
+    {
+        <p class="muted">준비한 정책이 없습니다.@(CanEdit ? " 아래에서 고친 뒤 [배포 준비]를 누르세요." : "")</p>
+    }
+    else
+    {
+        <p>버전 @draft.Version, @(draft.PreparedBy)가 <When At="draft.PreparedAt" />에 준비했습니다. 이 파일을 받아 관리자 PC에서 서명하세요.</p>
+        <p><a href="download/draft/@draft.GroupId" download id="draft-download">@SigningLines.DraftFile(draft.GroupId, draft.Version) 받기</a>
+            @if (releases.Count > 0)
+            {
+                <span> · <a href="download/release/@releases[0].GroupId/@releases[0].Version" download>@SigningLines.SignedFile(releases[0].GroupId, releases[0].Version) 받기</a>(차이 확인용)</span>
+            }
+        </p>
+        <pre id="sign-line">@SigningLines.Policy(draft.GroupId, draft.Version, releases.Count > 0)</pre>
+        @if (CanEdit)
+        {
+            <p>서명본을 올리면 서버가 서명 키, 버전, 내용(준비한 파일과 같은지)을 확인한 뒤 배포합니다.</p>
+            <SignedUpload Busy="Busy" NeedsCode="true" Button="배포" OnUpload="UploadAsync" />
+        }
+    }
+
+    @if (editor is not null)
+    {
+        var e = editor;
+        <h2>@(CanEdit ? "정책 편집" : "정책 내용")</h2>
+        @if (CanEdit)
+        {
+            <p class="muted">@(draft is null ? (releases.Count == 0 ? "새 정책입니다." : $"버전 {releases[0].Version}을 바탕으로 고칩니다.") : $"준비한 버전 {draft.Version}을 이어서 고칩니다.") 저장은 [배포 준비]를 눌러야 서버에 남습니다.</p>
+        }
+        else
+        {
+            <p class="muted">@(draft is null ? (releases.Count == 0 ? "아직 배포한 정책이 없습니다." : $"배포한 버전 {releases[0].Version}의 내용입니다.") : $"준비한 버전 {draft.Version}의 내용입니다.")</p>
+        }
+        @if (e.Errors.Count > 0)
+        {
+            <div class="notice error" role="alert">
+                <ul>
+                    @foreach (var message in e.Errors)
+                    {
+                        <li>@message</li>
+                    }
+                </ul>
+            </div>
+        }
+
+        <h3>네트워크</h3>
+        <table id="networks">
+            <thead><tr><th>id</th><th>이름</th><th>종류</th><th>식별</th><th>조건</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var n in e.Draft.Networks.Select(x => x.Network))
+                {
+                    <tr>
+                        <td><code>@n.Id</code></td>
+                        <td>@n.Name@(n.ReadOnly ? " (읽기 전용)" : "")</td>
+                        <td>@Labels.Of(Labels.NetworkKinds, n.Kind)</td>
+                        <td class="@(n.Match.Trust == MatchTrust.None ? "warn" : "")">@Labels.Of(Labels.Trusts, n.Match.Trust)</td>
+                        <td>@Conditions(n)</td>
+                        <td>
+                            @if (CanEdit)
+                            {
+                                <button class="link" @onclick="() => e.EditNetwork(n.Id)">고치기</button>
+                                <button class="link danger" @onclick="() => e.RemoveNetwork(n.Id)">지우기</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (CanEdit)
+        {
+            @if (e.EditingNetwork)
+            {
+                var n = e.Network;
+                <fieldset id="network-form">
+                    <legend>@(n.OriginalId is null ? "네트워크 더하기" : $"{n.OriginalId} 고치기")</legend>
+                    <div class="row">
+                        <label>id <input @bind="n.Id" /></label>
+                        <label>이름 <input @bind="n.Name" /></label>
+                        <label>종류 <select @bind="n.Kind">@foreach (var c in Labels.NetworkKinds) { <option value="@c.Value">@c.Label</option> }</select></label>
+                        <label class="inline"><input type="checkbox" @bind="n.ReadOnly" /> 읽기 전용(VPN처럼 경로를 바꾸지 않음)</label>
+                    </div>
+                    <div class="row">
+                        <label>Wi-Fi 이름 <input @bind="n.Ssid" /></label>
+                        <label>게이트웨이 <input @bind="n.Gateway" /></label>
+                        <label>게이트웨이 MAC <input @bind="n.GatewayMac" /></label>
+                        <label>어댑터 id <input @bind="n.AdapterId" /></label>
+                        <label>DNS 접미사 <input @bind="n.DnsSuffix" /></label>
+                        <label>식별 <select @bind="n.Trust">@foreach (var c in Labels.Trusts) { <option value="@c.Value">@c.Label</option> }</select></label>
+                    </div>
+                    <label>IP 대역(한 줄에 하나) <textarea @bind="n.IpRanges"></textarea></label>
+                    @if (n.WeakIdentification)
+                    {
+                        <p class="warn">식별이 "없음"인 망은 사내 규칙의 출구로 쓰이지 않습니다(같은 이름의 Wi-Fi를 흉내 낼 수 있어서).</p>
+                    }
+                    <div class="row">
+                        <button class="primary" @onclick="() => e.SaveNetwork()">저장</button>
+                        <button @onclick="e.CancelNetwork">취소</button>
+                    </div>
+                </fieldset>
+            }
+            else
+            {
+                <button @onclick="e.NewNetwork">네트워크 더하기</button>
+            }
+        }
+
+        <h3>규칙</h3>
+        <table id="rules">
+            <thead><tr><th>이름</th><th>종류</th><th>대상</th><th>동작</th><th>망</th><th>대체망</th><th>끊겼을 때</th><th>켜짐</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var r in e.Draft.Rules.Select(x => x.Rule))
+                {
+                    <tr>
+                        <td>@r.Name</td>
+                        <td>@Labels.Of(Labels.RuleTypes, r.Type)</td>
+                        <td>@string.Join(", ", r.Targets)</td>
+                        <td>@Labels.Of(Labels.RuleActions, r.Action)</td>
+                        <td>@r.Use</td>
+                        <td>@(r.Fallback ?? "-")</td>
+                        <td>@Labels.Of(Labels.WhenDowns, r.WhenDown)</td>
+                        <td>@(r.Enabled ? "예" : "아니요")</td>
+                        <td>
+                            @if (CanEdit)
+                            {
+                                <button class="link" @onclick="() => e.EditRule(r.Name)">고치기</button>
+                                <button class="link danger" @onclick="() => e.RemoveRule(r.Name)">지우기</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (CanEdit)
+        {
+            @if (e.EditingRule)
+            {
+                var r = e.Rule;
+                <fieldset id="rule-form">
+                    <legend>@(r.OriginalName is null ? "규칙 더하기" : $"{r.OriginalName} 고치기")</legend>
+                    <div class="row">
+                        <label>이름 <input @bind="r.Name" /></label>
+                        <label>종류 <select @bind="r.Type">@foreach (var c in Labels.RuleTypes) { <option value="@c.Value">@c.Label</option> }</select></label>
+                        <label>동작 <select @bind="r.Action">@foreach (var c in Labels.RuleActions) { <option value="@c.Value">@c.Label</option> }</select></label>
+                        <label>망
+                            <select @bind="r.Use">
+                                <option value=""></option>
+                                @foreach (var id in e.NetworkIds)
+                                {
+                                    <option value="@id">@id</option>
+                                }
+                            </select>
+                        </label>
+                        <label>대체망
+                            <select @bind="r.Fallback">
+                                <option value="">없음</option>
+                                @foreach (var id in e.NetworkIds)
+                                {
+                                    <option value="@id">@id</option>
+                                }
+                            </select>
+                        </label>
+                        <label>끊겼을 때 <select @bind="r.WhenDown">@foreach (var c in Labels.WhenDowns) { <option value="@c.Value">@c.Label</option> }</select></label>
+                        <label class="inline"><input type="checkbox" @bind="r.Enabled" /> 켜짐</label>
+                    </div>
+                    <label>대상(한 줄에 하나: 10.30.0.0/16, domain:corp.example, 앱 경로) <textarea @bind="r.Targets"></textarea></label>
+                    @if (r.Type == RuleType.App)
+                    {
+                        <label>예외 대역(앱 규칙, 한 줄에 하나) <textarea @bind="r.Except"></textarea></label>
+                    }
+                    <div class="row">
+                        <button class="primary" @onclick="() => e.SaveRule()">저장</button>
+                        <button @onclick="e.CancelRule">취소</button>
+                    </div>
+                </fieldset>
+            }
+            else
+            {
+                <button @onclick="e.NewRule">규칙 더하기</button>
+            }
+        }
+
+        <h3>대표망</h3>
+        @if (CanEdit)
+        {
+            <div class="row">
+                <label>순서(네트워크 id, 한 줄에 하나) <textarea @bind="e.PrimaryOrder" rows="3"></textarea></label>
+                <label>확인 대상 <input @bind="e.PrimaryProbe" size="30" /></label>
+                <button @onclick="() => e.SavePrimary()">대표망 저장</button>
+            </div>
+        }
+        else
+        {
+            <p>@(e.Draft.Primary.Order.Count == 0 ? "정하지 않음" : string.Join(" → ", e.Draft.Primary.Order)), 확인 대상 @e.Draft.Primary.Probe</p>
+        }
+
+        <h3>PC에서 허용할 것</h3>
+        <div class="row">
+            <label class="inline"><input type="checkbox" @bind="e.AllowLocalRules" disabled="@(!CanEdit)" /> PC 사용자가 자기 규칙을 더함</label>
+            <label class="inline"><input type="checkbox" @bind="e.AllowPause" disabled="@(!CanEdit)" /> 잠시 멈춤</label>
+            <label class="inline"><input type="checkbox" @bind="e.AllowUnmanage" disabled="@(!CanEdit)" /> 관리 해제</label>
+        </div>
+
+        <h3>보호 목록에 더할 것</h3>
+        <p class="muted">어떤 규칙도 건드리지 못하는 앱, 도메인, 대역(원격 접속, 보안 프로그램 등).</p>
+        <div class="row">
+            <label>앱 경로 <textarea @bind="e.ProtectedApps" disabled="@(!CanEdit)"></textarea></label>
+            <label>도메인 <textarea @bind="e.ProtectedDomains" disabled="@(!CanEdit)"></textarea></label>
+            <label>대역 <textarea @bind="e.ProtectedPrefixes" disabled="@(!CanEdit)"></textarea></label>
+        </div>
+
+        <h3>미리보기</h3>
+        <ul id="summary">
+            @foreach (var line in e.Summary())
+            {
+                <li>@line</li>
+            }
+        </ul>
+        var issues = e.Issues();
+        @if (issues.Count > 0)
+        {
+            <ul id="issues">
+                @foreach (var i in issues)
+                {
+                    <li class="@(i.Severity == NetSteer.Core.IssueSeverity.Error ? "bad" : "warn")">@i.Subject: @i.Message</li>
+                }
+            </ul>
+        }
+        @if (CanEdit)
+        {
+            <div class="row">
+                <button class="primary" disabled="@(Busy || issues.Any(i => i.Severity == NetSteer.Core.IssueSeverity.Error))" @onclick="PrepareAsync">배포 준비(버전 @e.Session.Version)</button>
+                <button disabled="@Busy" @onclick="ReloadAsync">처음 내용으로 되돌리기</button>
+            </div>
+            @if (releases.Count > 0)
+            {
+                <p class="muted">서명 키를 폐기한 뒤에는 남은 키로 서명한 "키 교체" 정책을 배포해야 PC가 그 키를 더 믿지 않습니다.
+                    <button class="link" disabled="@Busy" @onclick="RotateAsync">키 교체 정책 준비</button></p>
+            }
+        }
+    }
+}
+
+@code {
+    private GroupSummary? group;
+    private List<Data.PolicyRelease> releases = [];
+    private Data.PolicyDraft? draft;
+    private PolicyEditor? editor;
+    private string? promoteCode;
+
+    [Parameter]
+    public string GroupId { get; set; } = string.Empty;
+
+    protected override async Task LoadAsync()
+    {
+        group = (await QueryAsync(q => q.GroupSummariesAsync())).FirstOrDefault(g => g.Group.Id == GroupId);
+        releases = await QueryAsync(q => q.ReleasesAsync(GroupId));
+        draft = await QueryAsync(q => q.DraftAsync(GroupId));
+        if (editor is null && group is not null)
+        {
+            await ReloadEditorAsync();
+        }
+    }
+
+    private async Task ReloadEditorAsync()
+    {
+        var previous = await QueryAsync(q => q.LatestReleasedAsync(GroupId));
+        var body = await QueryAsync(q => q.DraftDocumentAsync(GroupId));
+        editor = new PolicyEditor(GroupId, previous, body);
+    }
+
+    private async Task ReloadAsync()
+    {
+        await ReloadEditorAsync();
+        Show(null);
+    }
+
+    private async Task PrepareAsync()
+    {
+        var document = editor!.Document();
+        await ActAsync((a, u) => a.PreparePolicyAsync(u, GroupId, document.Settings, document.Locks, document.Protected),
+            "배포 준비를 했습니다. 위 [서명할 정책]의 파일을 받아 관리자 PC에서 서명하세요.");
+    }
+
+    private async Task RotateAsync()
+    {
+        if (await ActAsync((a, u) => a.PrepareKeyRotationAsync(u, GroupId), "마지막 배포본에 폐기한 키 목록만 바꾼 정책을 준비했습니다. 서명해 올리세요."))
+        {
+            await ReloadEditorAsync();
+        }
+    }
+
+    private Task<bool> UploadAsync(SignedUpload.Submission submission) =>
+        ActAsync((a, u) => a.UploadPolicyAsync(u, submission.Code, GroupId, submission.Envelope), "배포했습니다. PC가 다음 체크인(1분 안팎)에 받습니다.");
+
+    private async Task PromoteAsync(long version)
+    {
+        var code = promoteCode;
+        promoteCode = null;
+        await ActAsync((a, u) => a.PromoteAsync(u, code, GroupId, version), $"버전 {version}을 그룹 전체에 배포했습니다.");
+    }
+
+    private static string Conditions(NetworkProfile n)
+    {
+        var m = n.Match;
+        var parts = new List<string>();
+        if (m.Ssid is not null) parts.Add($"Wi-Fi {m.Ssid}");
+        if (m.IpRange.Count > 0) parts.Add(string.Join(", ", m.IpRange));
+        if (m.Gateway is not null) parts.Add($"게이트웨이 {m.Gateway}");
+        if (m.GatewayMac is not null) parts.Add($"MAC {m.GatewayMac}");
+        if (m.DnsSuffix is not null) parts.Add($"DNS 접미사 {m.DnsSuffix}");
+        if (m.AdapterId is not null) parts.Add($"어댑터 {m.AdapterId}");
+        return parts.Count == 0 ? "-" : string.Join(" · ", parts);
+    }
+}

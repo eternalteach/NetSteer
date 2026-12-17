@@ -26,6 +26,29 @@ public sealed class CommandSignatureTests : IDisposable
         SignatureVerifier.VerifyCommand(EnvelopeSigner.Sign(command, _admin), Trusted, "team-a", "pc-1", now ?? Now, executed ?? new HashSet<Guid>()).Failure;
 
     [Fact]
+    public void Server_side_check_accepts_a_valid_command_for_any_group_and_pcs()
+    {
+        var result = SignatureVerifier.VerifyIssuedCommand(EnvelopeSigner.Sign(Command(null, null, "pc-7", "pc-8"), _admin), Trusted, Now);
+
+        Assert.True(result.Ok);
+        Assert.Equal(["pc-7", "pc-8"], result.Value!.DeviceIds);
+    }
+
+    [Fact]
+    public void Server_side_check_rejects_expired_overlong_future_unknown_key_and_policy_envelopes()
+    {
+        using var stranger = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var command = Command();
+        var policy = new PolicyDocument { Group = "team-a", Version = 1, Settings = new NetSteer.Core.Configuration.NetSteerConfig() };
+
+        Assert.Equal(VerifyFailure.Expired, SignatureVerifier.VerifyIssuedCommand(EnvelopeSigner.Sign(command, _admin), Trusted, command.ExpiresAt).Failure);
+        Assert.Equal(VerifyFailure.LifetimeTooLong, SignatureVerifier.VerifyIssuedCommand(EnvelopeSigner.Sign(Command(lifetime: TimeSpan.FromDays(2)), _admin), Trusted, Now).Failure);
+        Assert.Equal(VerifyFailure.NotYetValid, SignatureVerifier.VerifyIssuedCommand(EnvelopeSigner.Sign(Command(issued: Now.AddMinutes(30)), _admin), Trusted, Now).Failure);
+        Assert.Equal(VerifyFailure.UnknownKey, SignatureVerifier.VerifyIssuedCommand(EnvelopeSigner.Sign(command, stranger), Trusted, Now).Failure);
+        Assert.Equal(VerifyFailure.WrongType, SignatureVerifier.VerifyIssuedCommand(EnvelopeSigner.Sign(policy, _admin), Trusted, Now).Failure);
+    }
+
+    [Fact]
     public void Valid_command_for_this_pc_is_accepted()
     {
         Assert.Equal(VerifyFailure.None, Verify(Command()));

@@ -1,0 +1,26 @@
+@inherits LayoutComponentBase
+
+<header class="top">
+    <strong>NetSteer 관리</strong>
+    <nav>
+        <NavLink href="" Match="NavLinkMatch.All">대시보드</NavLink>
+        <NavLink href="devices">PC</NavLink>
+        <NavLink href="groups">그룹과 정책</NavLink>
+        <NavLink href="enrollment">등록</NavLink>
+        <NavLink href="audit">감사 기록</NavLink>
+        <NavLink href="users">사용자</NavLink>
+    </nav>
+    <AuthorizeView>
+        <Authorized>
+            <span class="muted">@context.User.Identity?.Name@(context.User.IsInRole(Roles.Viewer) ? " (보기 전용)" : "")</span>
+            <form id="logout-form" method="post" action="logout" data-enhance="false">
+                <AntiforgeryToken />
+                <input type="hidden" name="idle" value="" />
+                <button type="submit">로그아웃</button>
+            </form>
+        </Authorized>
+    </AuthorizeView>
+</header>
+<main>
+    @Body
+</main>

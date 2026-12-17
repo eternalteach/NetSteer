@@ -1,0 +1,3 @@
+# dotnet ef가 만든 파일
+[*.cs]
+generated_code = true

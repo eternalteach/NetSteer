@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+**/.vs/
+**/*.user
+.git/
+.github/
+tests/
+docs/
+src/NetSteer.App/
+src/NetSteer.PolicyTool/
+**/data/

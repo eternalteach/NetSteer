@@ -38,3 +38,24 @@ jobs:
       - run: dotnet restore NetSteer.slnx
       - run: dotnet build NetSteer.slnx --no-restore -c Release
       - run: dotnet test NetSteer.slnx --no-build -c Release --blame-hang-timeout 2m --logger "console;verbosity=normal"
+
+  server-image:
+    name: 서버 컨테이너 이미지 (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t netsteer-server:ci .
+      - name: 컨테이너가 뜨고 관리 화면이 응답하는지
+        run: |
+          docker run -d --name ns -p 9443:9443 -e NetSteer__AdminSite__AllowedRanges__0=172.16.0.0/12 netsteer-server:ci
+          code=000
+          for i in $(seq 1 30); do
+            code=$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:9443/login || true)
+            [ "$code" = 200 ] && break
+            sleep 2
+          done
+          # 설치 코드가 CI 기록에 남지 않게 시작 줄만 보여준다.
+          docker logs ns 2>&1 | grep -E "Now listening|fail:|crit:" || true
+          test "$code" = 200
+          docker exec ns test -f /data/netsteer.db

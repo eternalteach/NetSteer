@@ -1,0 +1,30 @@
+@if (Error is not null)
+{
+    <div class="notice error" role="alert">
+        @Error
+        @if (Details.Count > 0)
+        {
+            <ul>
+                @foreach (var d in Details)
+                {
+                    <li>@d</li>
+                }
+            </ul>
+        }
+    </div>
+}
+else if (Done is not null)
+{
+    <div class="notice done" role="status">@Done</div>
+}
+
+@code {
+    [Parameter]
+    public string? Error { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<string> Details { get; set; } = [];
+
+    [Parameter]
+    public string? Done { get; set; }
+}

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="/" />
+    <style>
+        :root { --fg:#1f2328; --muted:#59636e; --line:#d1d9e0; --bg:#f6f8fa; --accent:#0b5cad; --warn:#9a6700; --bad:#cf222e; --ok:#1a7f37; }
+        * { box-sizing: border-box; }
+        body { margin:0; font: 14px/1.5 "Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif; color:var(--fg); background:#fff; }
+        header.top { display:flex; gap:24px; align-items:center; padding:10px 20px; border-bottom:1px solid var(--line); background:var(--bg); flex-wrap:wrap; }
+        header.top nav { display:flex; gap:14px; flex:1; flex-wrap:wrap; }
+        header.top nav a { color:var(--fg); text-decoration:none; padding:4px 2px; }
+        header.top nav a.active { border-bottom:2px solid var(--accent); font-weight:600; }
+        main { padding:16px 20px 40px; max-width:1200px; }
+        h1 { font-size:20px; margin:4px 0 16px; } h2 { font-size:16px; margin:24px 0 8px; }
+        table { border-collapse:collapse; width:100%; margin:6px 0 12px; }
+        th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+        th { background:var(--bg); font-weight:600; white-space:nowrap; }
+        th button { all:unset; cursor:pointer; }
+        .cards { display:flex; gap:12px; flex-wrap:wrap; } .card { border:1px solid var(--line); border-radius:8px; padding:12px 16px; min-width:170px; }
+        .card .num { font-size:26px; font-weight:700; } .card.warn .num { color:var(--warn); }
+        .muted { color:var(--muted); } .bad { color:var(--bad); } .ok { color:var(--ok); } .warn { color:var(--warn); }
+        .notice { border:1px solid var(--line); border-left:4px solid var(--accent); padding:8px 12px; margin:8px 0; background:var(--bg); }
+        .notice.error { border-left-color:var(--bad); } .notice.done { border-left-color:var(--ok); }
+        form.row, .row { display:flex; gap:8px; align-items:end; flex-wrap:wrap; margin:6px 0; }
+        label { display:flex; flex-direction:column; gap:2px; font-size:13px; color:var(--muted); }
+        label.inline { flex-direction:row; align-items:center; gap:6px; color:var(--fg); }
+        input, select, textarea { font:inherit; padding:5px 7px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--fg); }
+        textarea { width:100%; min-height:110px; font-family:Consolas,monospace; font-size:12px; }
+        button { font:inherit; padding:5px 12px; border:1px solid var(--line); border-radius:6px; background:#fff; cursor:pointer; }
+        button.primary { background:var(--accent); color:#fff; border-color:var(--accent); } button.danger { color:var(--bad); }
+        button.link { border:none; background:none; color:var(--accent); padding:0; }
+        code, pre { font-family:Consolas,monospace; font-size:12px; } pre { background:var(--bg); padding:8px; border-radius:6px; white-space:pre-wrap; word-break:break-all; }
+        .secret { font-size:18px; letter-spacing:1px; font-family:Consolas,monospace; background:#fff8c5; padding:8px 12px; border-radius:6px; display:inline-block; }
+        .account { max-width:440px; margin:40px auto; padding:0 16px; } .account form { display:flex; flex-direction:column; gap:10px; }
+        .qr svg { width:200px; height:200px; }
+        #blazor-error-ui { display:none; position:fixed; bottom:0; left:0; right:0; padding:10px 20px; background:#fff8c5; border-top:1px solid var(--warn); }
+    </style>
+    <HeadOutlet @rendermode="PageRenderMode" />
+</head>
+<body data-idle-minutes="@IdleMinutes">
+    <Routes @rendermode="PageRenderMode" />
+    <div id="blazor-error-ui">문제가 생겨 화면이 멈췄습니다. <a href="" class="reload">새로 고침</a></div>
+    <script src="@Assets["_framework/blazor.web.js"]"></script>
+    <script>
+        // 30분 유휴 로그아웃: 키보드나 클릭 입력이 있는 동안은 5분마다 서버에 알려 로그인 쿠키를 이어가고,
+        // 입력이 없으면 로그아웃한다. 서버도 같은 시간으로 쿠키와 열린 화면을 끊는다(이 스크립트가 없어도).
+        (function () {
+            var minutes = parseInt(document.body.dataset.idleMinutes || "30", 10);
+            var last = Date.now(), pinged = Date.now();
+            ["keydown", "pointerdown"].forEach(function (e) {
+                window.addEventListener(e, function () { last = Date.now(); }, { passive: true });
+            });
+            setInterval(function () {
+                var now = Date.now();
+                if (now - last >= minutes * 60000) {
+                    var form = document.getElementById("logout-form");
+                    if (form) { form.elements["idle"].value = "1"; form.submit(); }
+                    return;
+                }
+                if (last > pinged && now - pinged >= 5 * 60000) {
+                    pinged = now;
+                    fetch("session/ping", { credentials: "same-origin", cache: "no-store" });
+                }
+            }, 30000);
+        })();
+    </script>
+</body>
+</html>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [Inject]
+    private ServerOptions Options { get; set; } = default!;
+
+    private int IdleMinutes => ServerHost.IdleMinutes(Options);
+
+    // 로그인·첫 설정 화면은 쿠키를 다뤄야 해서 정적 서버 렌더링, 나머지는 대화형 서버 렌더링.
+    private IComponentRenderMode? PageRenderMode => HttpContext.AcceptsInteractiveRouting() ? InteractiveServer : null;
+}

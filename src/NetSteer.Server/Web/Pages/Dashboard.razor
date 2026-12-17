@@ -1,0 +1,73 @@
+@page "/"
+@attribute [Authorize]
+@inherits AdminPage
+
+<PageTitle>대시보드 - NetSteer</PageTitle>
+<h1>대시보드</h1>
+
+@if (summary is not null)
+{
+    <div class="cards">
+        <a class="card" href="devices" id="card-total"><div class="num">@summary.Total</div>승인된 PC</a>
+        <a class="card" href="devices?online=true" id="card-online"><div class="num">@summary.Online</div>최근 5분 안 접속</a>
+        <a class="card @(summary.WithProblems > 0 ? "warn" : "")" href="devices?problem=true" id="card-problems"><div class="num">@summary.WithProblems</div>오류·충돌 PC</a>
+        <a class="card @(summary.Pending > 0 ? "warn" : "")" href="enrollment" id="card-pending"><div class="num">@summary.Pending</div>승인 대기 PC</a>
+    </div>
+
+    <h2>진행 중 배포(시범 PC에만 간 정책)</h2>
+    @if (summary.PilotReleases.Count == 0)
+    {
+        <p class="muted">없습니다.</p>
+    }
+    else
+    {
+        <table>
+            <thead><tr><th>그룹</th><th>버전</th><th>배포</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var r in summary.PilotReleases)
+                {
+                    <tr>
+                        <td>@r.GroupId</td>
+                        <td>@r.Version</td>
+                        <td>@r.DeployedBy, <When At="r.DeployedAt" /></td>
+                        <td><a href="groups/@r.GroupId">전체 배포하러 가기</a></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <h2>문제 있는 PC</h2>
+    @if (summary.Problems.Count == 0)
+    {
+        <p class="muted">없습니다.</p>
+    }
+    else
+    {
+        <table>
+            <thead><tr><th>PC</th><th>그룹</th><th>적용 결과</th><th>드라이버</th><th>마지막 접속</th></tr></thead>
+            <tbody>
+                @foreach (var d in summary.Problems)
+                {
+                    <tr>
+                        <td><a href="devices/@d.Device.Id">@d.Device.Name</a></td>
+                        <td>@d.Device.GroupId</td>
+                        <td class="bad">@d.Result</td>
+                        <td>@Labels.Driver(d.Report?.DriverState)</td>
+                        <td><When At="d.Device.LastSeenAt" /></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (summary.WithProblems > summary.Problems.Count)
+        {
+            <p><a href="devices?problem=true">모두 보기(@summary.WithProblems 대)</a></p>
+        }
+    }
+}
+
+@code {
+    private DashboardSummary? summary;
+
+    protected override async Task LoadAsync() => summary = await QueryAsync(q => q.DashboardAsync());
+}
