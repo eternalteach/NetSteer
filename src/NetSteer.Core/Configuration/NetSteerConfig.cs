@@ -193,8 +193,14 @@ public sealed record ManagementSettings
     /// <summary>공유 정책 파일 주소(B 방식).</summary>
     public string? PolicyUrl { get; init; }
 
-    /// <summary>중앙 관리 서버 주소(D 방식).</summary>
+    /// <summary>중앙 관리 서버 주소(D 방식). https만.</summary>
     public string? ServerUrl { get; init; }
+
+    /// <summary>서버 TLS 인증서 공개 키(SPKI)의 SHA-256 지문(16진수). 서버가 처음 시작할 때 보여주는 값이다.</summary>
+    public string? ServerPin { get; init; }
+
+    /// <summary>지문 대신 서버를 확인할 사내 CA 인증서 파일(PEM) 경로.</summary>
+    public string? ServerCaFile { get; init; }
 
     public int RefreshMinutes { get; init; } = 15;
 }
