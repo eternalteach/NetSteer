@@ -1,0 +1,13 @@
+<label>
+    인증 앱 코드
+    <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="8" placeholder="6자리"
+           value="@Value" @onchange="e => ValueChanged.InvokeAsync(e.Value?.ToString())" />
+</label>
+
+@code {
+    [Parameter]
+    public string? Value { get; set; }
+
+    [Parameter]
+    public EventCallback<string?> ValueChanged { get; set; }
+}

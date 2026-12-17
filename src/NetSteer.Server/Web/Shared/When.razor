@@ -1,0 +1,19 @@
+@if (At is { } at)
+{
+    <span title="@at.ToString("u", CultureInfo.InvariantCulture)">@Format(at)</span>
+}
+else
+{
+    <span class="muted">@Empty</span>
+}
+
+@code {
+    [Parameter]
+    public DateTimeOffset? At { get; set; }
+
+    [Parameter]
+    public string Empty { get; set; } = "-";
+
+    /// <summary>서버 시간대로 보인다(마우스를 올리면 UTC).</summary>
+    public static string Format(DateTimeOffset at) => at.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+}

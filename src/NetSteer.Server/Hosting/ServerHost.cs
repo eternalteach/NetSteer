@@ -8,6 +8,9 @@ using NetSteer.Server.Admin;
 using NetSteer.Server.Agent;
 using NetSteer.Server.Auth;
 using NetSteer.Server.Data;
+using NetSteer.Server.Web;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Server.Circuits;
 
 namespace NetSteer.Server.Hosting;
 
@@ -53,8 +56,10 @@ public static partial class ServerHost
         services.AddScoped<PolicyReleaseService>();
         services.AddScoped<CommandService>();
         services.AddScoped<AuditQuery>();
+        services.AddScoped<AdminQueries>();
         services.AddHostedService<RetentionJob>();
         AddAdminSignIn(services, options);
+        AddWebScreens(services);
 
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -89,6 +94,20 @@ public static partial class ServerHost
         app.UseAuthorization();
         app.UseAntiforgery();
         app.MapAgentApi();
+
+        // 웹 화면의 스크립트(_framework/blazor.web.js). 빌드·게시 때 만들어지는 목록이 있으면 그것으로, 없으면 wwwroot에서.
+        var assets = Path.Combine(AppContext.BaseDirectory, "NetSteer.Server.staticwebassets.endpoints.json");
+        if (File.Exists(assets))
+        {
+            app.MapStaticAssets(assets);
+        }
+        else
+        {
+            app.UseStaticFiles();
+        }
+
+        app.MapAdminWeb();
+        app.MapRazorComponents<Web.App>().AddInteractiveServerRenderMode();
         return app;
     }
 
@@ -153,7 +172,7 @@ public static partial class ServerHost
             o.Cookie.HttpOnly = true;
             o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
             o.Cookie.SameSite = SameSiteMode.Strict;
-            o.ExpireTimeSpan = TimeSpan.FromMinutes(Math.Clamp(options.IdleLogoutMinutes, 5, 30));
+            o.ExpireTimeSpan = IdleTimeout(options);
             o.SlidingExpiration = true;
             o.LoginPath = "/login";
             o.LogoutPath = "/logout";
@@ -175,6 +194,29 @@ public static partial class ServerHost
         services.AddScoped<AdminActions>();
         services.AddSingleton<FirstAdminSetup>();
     }
+
+    /// <summary>
+    /// 웹 화면(Blazor, 대화형 서버 렌더링). 로그인·첫 설정 화면만 정적 렌더링이다(쿠키를 다룬다).
+    /// 열린 화면은 1분마다 계정을 다시 확인하고 30분 동안 입력이 없으면 로그아웃한다.
+    /// </summary>
+    private static void AddWebScreens(IServiceCollection services)
+    {
+        services.AddRazorComponents().AddInteractiveServerComponents();
+        services.AddCascadingAuthenticationState();
+        services.AddScoped<ActorResolver>();
+        services.AddScoped<CircuitIdleTracker>();
+        services.AddScoped<CircuitHandler>(sp => sp.GetRequiredService<CircuitIdleTracker>());
+        services.AddScoped<AuthenticationStateProvider, AdminAuthenticationStateProvider>();
+    }
+
+    /// <summary>유휴 로그아웃 시간(5~30분, 설계는 30분).</summary>
+    public static int IdleMinutes(ServerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return Math.Clamp(options.IdleLogoutMinutes, 5, 30);
+    }
+
+    public static TimeSpan IdleTimeout(ServerOptions options) => TimeSpan.FromMinutes(IdleMinutes(options));
 
     public const string AuthCookie = "NetSteer.Auth";
     public const string AdminPolicy = "admin";

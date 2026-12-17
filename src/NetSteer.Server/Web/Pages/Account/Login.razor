@@ -1,0 +1,131 @@
+@page "/login"
+@layout AccountLayout
+@attribute [AllowAnonymous]
+@attribute [ExcludeFromInteractiveRouting]
+@inject LoginService Logins
+@inject SignInManager<AdminUser> SignIn
+@inject FirstAdminSetup FirstAdmin
+@inject NavigationManager Navigation
+
+<PageTitle>로그인 - NetSteer</PageTitle>
+
+<Notice Error="@error" />
+
+@if (recoveryCodes is not null)
+{
+    <h2>복구 코드</h2>
+    <p>휴대폰을 잃어버렸을 때 인증 코드 대신 한 번씩 쓸 수 있는 코드입니다. 지금 한 번만 보여주니 안전한 곳에 적어 두세요.</p>
+    <pre id="recovery-codes">@string.Join(Environment.NewLine, recoveryCodes)</pre>
+    <p><a href="@WebPaths.SafeReturn(ReturnUrl)">적어 두었습니다. 계속</a></p>
+}
+else if (enrollment is not null)
+{
+    <h2>인증 앱 등록</h2>
+    <p>이 계정은 아직 인증 앱이 없습니다. 휴대폰 인증 앱(Google Authenticator, Microsoft Authenticator 등)으로 QR 코드를 찍거나 키를 넣은 뒤, 앱에 보이는 6자리를 넣으세요.</p>
+    <div class="qr">@((MarkupString)QrCode.Svg(enrollment.Uri))</div>
+    <p>키: <code id="totp-key">@enrollment.Key</code></p>
+    <EditForm Model="Enroll" FormName="enroll" OnSubmit="ConfirmAsync">
+        <InputText type="hidden" @bind-Value="Enroll!.Ticket" />
+        <label>인증 앱 코드 <InputText @bind-Value="Enroll!.Code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" /></label>
+        <button type="submit" class="primary">등록하고 로그인</button>
+    </EditForm>
+}
+else
+{
+    @if (Idle == "1")
+    {
+        <div class="notice">30분 동안 입력이 없어 로그아웃했습니다.</div>
+    }
+
+    <EditForm Model="Form" FormName="login" OnSubmit="SignInAsync">
+        <label>아이디 <InputText @bind-Value="Form!.UserName" autocomplete="username" /></label>
+        <label>비밀번호 <InputText type="password" @bind-Value="Form!.Password" autocomplete="current-password" /></label>
+        <label>인증 앱 코드 또는 복구 코드 <InputText @bind-Value="Form!.Code" autocomplete="one-time-code" /></label>
+        <button type="submit" class="primary">로그인</button>
+    </EditForm>
+    <p class="muted">처음 로그인하는 계정은 인증 코드 칸을 비워 두면 인증 앱 등록 화면이 나옵니다.</p>
+    @if (setupOpen)
+    {
+        <p><a href="setup">첫 관리자 만들기</a></p>
+    }
+}
+
+@code {
+    private string? error;
+    private TotpEnrollment? enrollment;
+    private IReadOnlyList<string>? recoveryCodes;
+    private bool setupOpen;
+
+    [SupplyParameterFromQuery]
+    private string? ReturnUrl { get; set; }
+
+    [SupplyParameterFromQuery(Name = "idle")]
+    private string? Idle { get; set; }
+
+    [SupplyParameterFromForm(FormName = "login")]
+    private LoginForm? Form { get; set; }
+
+    [SupplyParameterFromForm(FormName = "enroll")]
+    private EnrollForm? Enroll { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Form ??= new();
+        Enroll ??= new();
+        setupOpen = await FirstAdmin.IsOpenAsync();
+    }
+
+    private async Task SignInAsync()
+    {
+        var result = await Logins.SignInAsync(Form!.UserName, Form.Password, Form.Code);
+        Form.Password = string.Empty;
+        Form.Code = string.Empty;
+        switch (result.Outcome)
+        {
+            case LoginOutcome.Succeeded:
+                await SignIn.SignInAsync(result.User!, isPersistent: false);
+                Navigation.NavigateTo(WebPaths.SafeReturn(ReturnUrl));
+                return;
+            case LoginOutcome.NeedsTotpSetup:
+                Enroll!.Ticket = result.SetupTicket;
+                enrollment = await Logins.EnrollmentAsync(result.SetupTicket);
+                return;
+            default:
+                error = result.Message;
+                return;
+        }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        try
+        {
+            var (user, codes) = await Logins.ConfirmTotpAsync(Enroll!.Ticket, Enroll.Code);
+            await SignIn.SignInAsync(user, isPersistent: false);
+            recoveryCodes = codes;
+        }
+        catch (RejectedException ex)
+        {
+            error = ex.Message;
+            enrollment = await Logins.EnrollmentAsync(Enroll!.Ticket);
+        }
+
+        Enroll.Code = string.Empty;
+    }
+
+    private sealed class LoginForm
+    {
+        public string? UserName { get; set; }
+
+        public string? Password { get; set; }
+
+        public string? Code { get; set; }
+    }
+
+    private sealed class EnrollForm
+    {
+        public string? Ticket { get; set; }
+
+        public string? Code { get; set; }
+    }
+}

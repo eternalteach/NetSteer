@@ -1,0 +1,68 @@
+@using Microsoft.AspNetCore.Components.Forms
+
+<div class="upload">
+    <label>서명본(관리자 PC에서 만든 .json 파일을 고르거나 내용을 붙여 넣으세요)
+        <InputFile OnChange="ReadAsync" accept=".json,application/json" />
+    </label>
+    <textarea @bind="envelope" placeholder='{"keyId": ..., "payload": ..., "signature": ...}' aria-label="서명본 내용"></textarea>
+    <div class="row">
+        @if (NeedsCode)
+        {
+            <CodeInput @bind-Value="code" />
+        }
+        <button class="primary" disabled="@(Busy || string.IsNullOrWhiteSpace(envelope))" @onclick="SubmitAsync">@Button</button>
+    </div>
+    @if (readError is not null)
+    {
+        <p class="bad">@readError</p>
+    }
+</div>
+
+@code {
+    /// <summary>서명본 파일 크기 한도. 정책 서명본은 보통 수십 KB다.</summary>
+    public const long MaxBytes = 1024 * 1024;
+
+    private string? envelope;
+    private string? code;
+    private string? readError;
+
+    public sealed record Submission(string Envelope, string? Code);
+
+    [Parameter]
+    public bool Busy { get; set; }
+
+    [Parameter]
+    public bool NeedsCode { get; set; }
+
+    [Parameter]
+    public string Button { get; set; } = "올리기";
+
+    /// <summary>올리기. 받아들였으면 true(그때 입력을 비운다).</summary>
+    [Parameter]
+    [EditorRequired]
+    public Func<Submission, Task<bool>> OnUpload { get; set; } = default!;
+
+    private async Task ReadAsync(InputFileChangeEventArgs e)
+    {
+        readError = null;
+        if (e.File.Size > MaxBytes)
+        {
+            readError = "파일이 너무 큽니다(1MB까지).";
+            return;
+        }
+
+        await using var stream = e.File.OpenReadStream(MaxBytes);
+        using var reader = new StreamReader(stream);
+        envelope = await reader.ReadToEndAsync();
+    }
+
+    private async Task SubmitAsync()
+    {
+        var submission = new Submission(envelope ?? string.Empty, code);
+        code = null;
+        if (await OnUpload(submission))
+        {
+            envelope = null;
+        }
+    }
+}

@@ -12,9 +12,12 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
+    <PackageReference Include="QRCoder" Version="1.9.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\NetSteer.Core\NetSteer.Core.csproj" />
     <ProjectReference Include="..\NetSteer.Contracts\NetSteer.Contracts.csproj" />
+    <!-- 정책 편집 화면은 3단계 설정 프로그램의 편집 검사(RuleEditor, NetworkEditor, SettingsDraft)를 그대로 쓴다 -->
+    <ProjectReference Include="..\NetSteer.App.Core\NetSteer.App.Core.csproj" />
   </ItemGroup>
 </Project>

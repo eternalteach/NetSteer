@@ -40,6 +40,15 @@ public sealed class PolicyEditSession
     public static PolicyEditSession New(string group) =>
         new(new PolicyDocument { Group = group, Version = 1, Settings = new NetSteerConfig() }, null);
 
+    /// <summary>
+    /// 본문과 비교 기준을 따로 주고 연다(관리 서버 웹 화면: 마지막 배포본을 기준으로, 준비해 둔 본문이나 마지막 배포본을 고친다).
+    /// </summary>
+    public static PolicyEditSession Continue(PolicyDocument body, PolicyDocument? previous)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return new PolicyEditSession(body, previous);
+    }
+
     /// <summary>서명본이면 본문을 꺼내 비교 기준으로 삼는다(서명은 PC가 확인한다. 여기서는 관리자 자신의 파일을 읽을 뿐).</summary>
     public static PolicyEditSession Open(string json)
     {

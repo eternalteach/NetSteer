@@ -66,6 +66,14 @@ public sealed class PortRoles
                 return Task.CompletedTask;
             }
 
+            // 관리 화면: 다른 사이트 안에 넣어 보여주지 않고(클릭 가로채기 방지), 화면 내용을 캐시에 남기지 않는다
+            // (토큰 원문, 복구 코드처럼 한 번만 보여주는 값이 있다). 정적 파일은 자기 캐시 헤더로 덮어쓴다.
+            var headers = context.Response.Headers;
+            headers.XFrameOptions = "DENY";
+            headers.XContentTypeOptions = "nosniff";
+            headers.ContentSecurityPolicy = "frame-ancestors 'none'";
+            headers["Referrer-Policy"] = "no-referrer";
+            headers.CacheControl = "no-store";
             return _next(context);
         }
 
