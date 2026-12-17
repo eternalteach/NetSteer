@@ -165,3 +165,5 @@ if ($failures.Count -gt 0) {
     throw "확인 실패 $($failures.Count)건: $($failures -join '; ')"
 }
 Write-Host '모두 통과'
+# 마지막 net.exe(그룹이 없음을 확인)의 종료 코드가 남지 않게 성공으로 끝낸다.
+exit 0
