@@ -637,3 +637,103 @@ PC 쪽 에이전트(가짜 서버와 가짜 IDeviceIdentity, Linux)
 - 관리 화면 응답에 보안 헤더(X-Frame-Options DENY, nosniff, CSP frame-ancestors 'none', Referrer-Policy no-referrer, 캐시 금지)를 붙인다.
 - 열린 화면의 30분 유휴는 쿠키만이 아니라 화면 연결(회로)의 입력 시각으로도 본다. 브라우저 스크립트가 꺼져 있어도 서버가 끊는다.
 - 배포 형태: 루트 `Dockerfile`(데이터는 `/data` 볼륨, 비root 사용자)과 `docs/server-install.md`(Docker, Windows 서비스 등록 방법). CI에 컨테이너 이미지를 만들고 띄워 관리 화면이 응답하는지 보는 작업을 더했다.
+
+## 5단계(설치 파일과 마무리) 계획 문서
+
+### 1. 기능 개요
+
+PC용 설치 파일(MSI) 하나와 서버용 Windows 설치 파일, 그리고 프로그램이 켜지지 않을 때 쓰는 복구 스크립트를 만든다. 설계의 "권한, 배포, 영속성", "PC 등록 순서", "PC가 지키는 금지 규칙"이 설치 파일에 요구하는 것을 채운다.
+
+- PC MSI는 서비스(`NetSteer.Service`, 자동 시작, SYSTEM), 설정 프로그램과 트레이(`NetSteer.exe`), 서명 도구(`netsteer-policy`), 복구 스크립트를 설치한다. 설치할 때 UAC는 한 번이다.
+- 설치 때 받은 값(모드, 그룹, 서버 주소와 확인 값, 정책 공개 키, 등록 토큰, 공유 정책 파일 주소, 보호 목록)을 `C:\ProgramData\NetSteer`에 써 두고, 폴더 권한을 SYSTEM과 Administrators만 쓸 수 있게 맞춘다. 등록 토큰은 설치 로그에 남지 않게 숨긴다(`MsiHiddenProperties`).
+- 무인 설치(`msiexec /qn`)로 회사 관리 도구(Intune, GPO, SCCM)에서도 배포할 수 있다.
+- 제거하면 먼저 기본값으로 복원(프로그램이 넣은 경로·NRPT·방화벽 규칙 삭제, 메트릭 자동, DHCP 갱신)한 뒤 파일을 지운다.
+- 업그레이드는 서명된 MSI로만 한다(주 업그레이드, 설정과 등록 상태는 그대로).
+- 앱별 경로 드라이버(2단계)는 선택 항목 자리만 둔다. 지금은 설치할 드라이버가 없어 고를 수 없게 두고, `INSTALL_DRIVER=1`을 받으면 설치 로그에 "아직 없음"을 남긴다.
+- CI(Windows)가 MSI를 만들어 결과물로 올린다. 코드 서명은 CI에서 하지 않는다(서명 키를 빌드 시스템에 두지 않는다는 설계 결정). 서명은 서명 인증서가 있는 PC에서 스크립트로 한다.
+
+### 2. 인터페이스 설계
+
+새 폴더와 프로젝트
+
+| 위치 | 내용 |
+| --- | --- |
+| `installer/NetSteer.Pc/` | PC MSI(WiX). 서비스 등록, 시작 메뉴, 트레이 자동 시작, 폴더 권한, 사용자 지정 작업 연결 |
+| `installer/NetSteer.Server/` | 서버 MSI(WiX). 서버 서비스 등록, 방화벽 규칙(8443 전체, 9443 관리자 대역), 데이터 폴더 권한 |
+| `src/NetSteer.Setup/` | 설치 때 쓰는 일(.NET 10 라이브러리). 설치 값 검사, ProgramData 파일 쓰기, 폴더 권한, "NetSteer Operators" 그룹 만들기. Linux에서 단위 테스트 |
+| `NetSteer.Service.exe setup` / `reset` | 서비스 실행 파일의 설치용 명령. `setup`은 표준 입력으로 설치 값(JSON)을 받아 `NetSteer.Setup`을 부른다. `reset`은 기본값으로 복원(제거 전, 복구 스크립트에서) |
+| `installer/CustomActions/` | MSI 사용자 지정 작업(WiX DTF, .NET Framework 4.8). 하는 일은 `NetSteer.Service.exe setup`을 띄우고 설치 값을 표준 입력으로 넘기는 것뿐이다. 토큰이 명령줄(다른 프로세스가 볼 수 있음)이나 로그에 나오지 않게 한다 |
+| `tools/Reset-NetSteer.ps1` | 복구 스크립트. 서비스가 있으면 `NetSteer.Service.exe reset`, 실행 파일이 망가졌으면 저널 없이 할 수 있는 만큼(프로그램 이름표가 붙은 방화벽 규칙과 NRPT 규칙 삭제, 메트릭 자동, DHCP 갱신) |
+| `tools/Sign-Release.ps1` | 서명 인증서가 있는 PC에서 실행 파일과 MSI에 서명(`signtool`, 인증서 저장소나 하드웨어 토큰의 인증서, 타임스탬프) |
+
+PC MSI 설치 값(속성)
+
+```
+MODE=standalone|managed             기본 standalone
+GROUP=team-a                        관리 모드 그룹(정책 안의 그룹 ID와 같아야 적용)
+SERVER_URL=https://netsteer.corp.example:8443    중앙 서버(D 방식)
+SERVER_PIN=<64자리 16진수>           서버 확인 값(서버 공개 키 SHA-256) — 또는
+SERVER_CA=<PEM 파일 경로>            서버 인증서를 발급한 사내 CA
+ENROLL_TOKEN=<토큰>                  숨김 속성. 설치 로그·명령줄에 남지 않음. 서버에 등록되면 서비스가 지움
+POLICY_URL=\\fileserver\netsteer\team-a.policy.json   공유 정책 파일(B 방식)
+POLICY_KEYS=<.pub 파일 경로; 여러 개는 ;로>  정책·명령 서명 공개 키(최소 2개 권장)
+PROTECTED_FILE=<json 경로>           보호 목록에 더할 앱·도메인·대역(정책으로는 늘리기만 가능)
+OPERATORS=CORP\netsteer-ops          "NetSteer Operators" 그룹에 넣을 계정이나 그룹(선택)
+TRAY_AUTOSTART=1                     로그인할 때 트레이 시작(기본 1)
+INSTALL_DRIVER=0                     앱별 경로 드라이버(2단계). 지금은 자리만
+```
+
+설치 값 검사(`NetSteer.Setup.InstallValues.Validate`): 관리 모드는 그룹과 서버 주소 또는 정책 파일 주소가 있어야 하고, 서버 주소는 https만, 서버 확인 값은 지문이나 CA 중 하나, 공개 키 파일은 P-256 SPKI여야 한다. 틀리면 설치를 멈추고 이유를 보여준다(토큰 값은 이유에 넣지 않는다). 재설치·업그레이드 때 값을 안 주면 이미 있는 설정을 그대로 둔다.
+
+설치 때 쓰는 파일(서비스가 이미 읽는 형식 그대로)
+
+```
+C:\ProgramData\NetSteer\config.json            management(mode, group, serverUrl, serverPin, serverCaFile, policyUrl)
+C:\ProgramData\NetSteer\keys\*.pub             정책 서명 공개 키
+C:\ProgramData\NetSteer\protected.json         더한 보호 목록
+C:\ProgramData\NetSteer\enrollment-token.txt   등록 토큰(등록되면 서비스가 지움)
+C:\ProgramData\NetSteer\server-ca.pem          SERVER_CA를 주면 복사
+```
+
+폴더 권한: 상속을 끊고 SYSTEM·Administrators 모든 권한, Users는 `config.json`과 상태 읽기만(설계의 "일반 사용자는 읽기만"). `keys`, `journal`, `agent`, `enrollment-token.txt`는 SYSTEM·Administrators만.
+
+MSI 순서: 파일 복사 → 서비스 등록(아직 시작 안 함) → `setup`(SYSTEM, 지연 실행) → 서비스 시작. 제거: 서비스 중지 전에 `reset` → 서비스 중지·삭제 → 파일 삭제. `reset`이 실패해도 제거는 계속하고, 복구 스크립트를 쓰라고 로그와 이벤트 로그에 남긴다.
+
+서버 MSI 속성: `DATA_DIR`(기본 `C:\ProgramData\NetSteer\Server`), `ADMIN_RANGES`(관리 화면 대역, `;`로), `SERVER_NAMES`, `CERT_FILE`·`CERT_PASSWORD`(숨김). 설치하면 `appsettings.Production.json`을 쓰고 서비스를 시작한다. 설치 코드와 서버 확인 값은 이벤트 로그에서 본다(4단계 `docs/server-install.md`).
+
+### 3. 테스트 범위
+
+설치 값과 파일(Linux 단위 테스트, `NetSteer.Setup`)
+
+- [MUST] 관리 모드에 그룹이나 주소가 없으면, 서버 주소가 http면, 지문 모양이 틀리면, 공개 키가 P-256이 아니면 거부하고 이유에 토큰 값이 없다
+- [MUST] 쓴 `config.json`, `keys\*.pub`, `protected.json`을 서비스의 기존 읽기 코드(`ServiceFiles`, `AgentFiles`)가 그대로 읽는다
+- [MUST] 재설치·업그레이드에서 값을 안 주면 기존 설정과 등록 상태를 건드리지 않고, 준 값만 바꾼다
+- [MUST] `setup` 명령은 표준 입력으로 값을 받고, 명령줄 인수로 토큰을 받지 않는다. 실패해도 출력과 예외에 토큰이 없다
+- [MUST] `reset` 명령이 엔진의 기본값 복원을 부른다(가짜 Platform)
+- [MUST] 폴더 권한 계산(누구에게 무엇을)은 순수 함수로 두고 단위 테스트. 실제 ACL 적용은 Windows CI에서 임시 폴더로 시험
+
+MSI(Windows CI)
+
+- [MUST] PC MSI와 서버 MSI가 빌드된다(경고 없이). 결과물로 올린다
+- [MUST] `ENROLL_TOKEN`이 `MsiHiddenProperties`에 있다(만든 MSI의 Property 표를 읽어 확인)
+- [OPTIONAL] CI 러너에서 PC MSI를 무인 설치 → 서비스 등록·파일·권한 확인 → 제거 후 파일과 서비스가 없는지 확인. 러너의 네트워크 설정을 바꾸지 않게 단독 모드, 규칙 없이
+
+복구 스크립트
+
+- [MUST] PowerShell 문법 검사(`pwsh -NoProfile -Command`로 구문 분석)와 `-WhatIf`로 무엇을 지울지 보여 주는 모드
+
+### 4. 열린 질문
+
+1. **코드 서명 인증서**: 설계는 프로그램과 MSI를 서명하고 서명 키를 저장소와 빌드 시스템에 두지 않는다고 정한다. 지금 회사에 코드 서명 인증서(또는 EV 인증서)가 있는지에 따라 달라진다. 추천: CI는 서명 안 한 MSI를 만들고, 서명은 인증서가 있는 PC에서 `tools/Sign-Release.ps1`로 한다. 인증서가 아직 없으면 시험 배포는 서명 없이 하고(SmartScreen 경고가 뜬다), 회사 배포 전에 인증서를 마련한다.
+2. **.NET 런타임을 MSI에 넣을지**: 회사 PC에 .NET 10 데스크톱 런타임이 깔려 있다고 기대할 수 없다. 추천: 프로그램과 함께 런타임을 넣는 자체 포함 배포(MSI가 약 80~120MB로 커지지만, 따로 설치할 것이 없고 MSI 하나로 업데이트된다). 다른 안은 런타임을 따로 깔아야 하는 작은 MSI(약 10MB)다.
+3. **제거할 때 남길 것**: 설계는 "제거 시 기본값으로 복원 후 삭제"라고만 정한다. 추천: 복원 후 프로그램 파일, 저널, 받은 정책, 등록 상태, 장치 인증서(Windows 인증서 저장소)까지 모두 지운다. 다시 설치하면 새 PC로 등록한다(서버에서는 이전 PC를 폐기). 설정만 남기고 싶으면 `KEEP_SETTINGS=1`로 `config.json`과 로컬 규칙을 남긴다.
+4. **설치 파일 도구(WiX) 버전**: WiX 6.0.0부터는 WiX로 만든 제품으로 수익을 내는 조직에 유지 관리 비용(Open Source Maintenance Fee)을 요구한다. 사내용 도구가 여기에 드는지는 회사가 판단해야 한다. 추천: 비용 조건이 없는 마지막 버전인 WiX 5를 쓴다. 문법이 거의 같아 나중에 회사가 비용을 내기로 하면 6 이상으로 쉽게 옮긴다.
+
+그 밖에 정한 값: 트레이 자동 시작 기본 켬, "NetSteer Operators" 그룹은 비워 두고 `OPERATORS`로 넣을 수 있음, 서비스 실패 시 1분 뒤 다시 시작(세 번까지), 주 업그레이드(같은 제품 코드 계열, 낮은 버전으로 내리기 막음), 설치 폴더 `C:\Program Files\NetSteer`. Intune이나 그룹 정책을 쓰는지는 설계대로 설치 방법만 달라지고 MSI는 같다.
+
+### 5. 이 환경에서 확인할 수 없는 것
+
+- MSI 빌드와 설치·제거는 Windows에서만 된다. 이 환경(Linux)에서는 WiX 원본과 사용자 지정 작업, `NetSteer.Setup` 단위 테스트까지만 확인하고, MSI는 Windows CI에서 만든다.
+- 실제 회사 PC에서 UAC 한 번으로 설치되는지, 회사 보안 프로그램이 서명 안 한 MSI를 막는지, Intune·GPO로 무인 설치가 되는지.
+- 코드 서명(인증서가 이 환경에 없고, 두지도 않는다)과 SmartScreen 경고.
+- 복구 스크립트를 실제로 망가진 PC에서 돌리는 것.
