@@ -1,9 +1,12 @@
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using NetSteer.Server.Admin;
 using NetSteer.Server.Agent;
+using NetSteer.Server.Auth;
 using NetSteer.Server.Data;
 
 namespace NetSteer.Server.Hosting;
@@ -49,7 +52,9 @@ public static partial class ServerHost
         services.AddScoped<SigningKeyService>();
         services.AddScoped<PolicyReleaseService>();
         services.AddScoped<CommandService>();
+        services.AddScoped<AuditQuery>();
         services.AddHostedService<RetentionJob>();
+        AddAdminSignIn(services, options);
 
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
@@ -80,6 +85,9 @@ public static partial class ServerHost
         var app = builder.Build();
         first?.Invoke(app);
         app.UseMiddleware<PortRoles>();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.UseAntiforgery();
         app.MapAgentApi();
         return app;
     }
@@ -91,7 +99,17 @@ public static partial class ServerHost
         await using (var scope = app.Services.CreateAsyncScope())
         {
             await scope.ServiceProvider.GetRequiredService<ServerDb>().Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+            var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
+            foreach (var role in new[] { Roles.Admin, Roles.Viewer })
+            {
+                if (!await roles.RoleExistsAsync(role).ConfigureAwait(false))
+                {
+                    await UserAdminService.SucceedOrThrow(roles.CreateAsync(new IdentityRole(role))).ConfigureAwait(false);
+                }
+            }
         }
+
+        await app.Services.GetRequiredService<FirstAdminSetup>().PrepareAsync(cancellationToken).ConfigureAwait(false);
 
         _ = app.Services.GetRequiredService<IDeviceCertificateIssuer>();
         var certificate = app.Services.GetRequiredService<ServerCertificate>();
@@ -105,6 +123,61 @@ public static partial class ServerHost
             LogConfigured(logger, certificate.Fingerprint);
         }
     }
+
+    /// <summary>
+    /// 관리 화면 로그인(설계 "웹 화면 보호"): 계정 + TOTP, 쿠키 HttpOnly·Secure·SameSite=Strict, 위조 방지 토큰,
+    /// 30분 유휴 로그아웃, 5회 실패 시 15분 잠금(LoginService가 서버 시계로 계산), 비활성화하면 1분 안에 쿠키가 끊긴다.
+    /// </summary>
+    private static void AddAdminSignIn(IServiceCollection services, ServerOptions options)
+    {
+        services.AddIdentity<AdminUser, IdentityRole>(o =>
+            {
+                o.Password.RequiredLength = UserAdminService.MinPasswordLength;
+                o.Password.RequiredUniqueChars = 4;
+                o.Password.RequireDigit = false;
+                o.Password.RequireLowercase = false;
+                o.Password.RequireUppercase = false;
+                o.Password.RequireNonAlphanumeric = false;
+                o.Lockout.AllowedForNewUsers = true;
+                o.Lockout.MaxFailedAccessAttempts = LoginService.MaxFailures;
+                o.Lockout.DefaultLockoutTimeSpan = LoginService.LockoutTime;
+                o.User.RequireUniqueEmail = false;
+                o.SignIn.RequireConfirmedAccount = false;
+            })
+            .AddEntityFrameworkStores<ServerDb>()
+            .AddUserStore<ProtectedUserStore>();
+
+        services.ConfigureApplicationCookie(o =>
+        {
+            o.Cookie.Name = AuthCookie;
+            o.Cookie.HttpOnly = true;
+            o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+            o.Cookie.SameSite = SameSiteMode.Strict;
+            o.ExpireTimeSpan = TimeSpan.FromMinutes(Math.Clamp(options.IdleLogoutMinutes, 5, 30));
+            o.SlidingExpiration = true;
+            o.LoginPath = "/login";
+            o.LogoutPath = "/logout";
+            o.AccessDeniedPath = "/denied";
+        });
+        services.Configure<SecurityStampValidatorOptions>(o => o.ValidationInterval = TimeSpan.FromMinutes(1));
+        services.AddAntiforgery(o =>
+        {
+            o.Cookie.Name = "NetSteer.Antiforgery";
+            o.Cookie.HttpOnly = true;
+            o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+            o.Cookie.SameSite = SameSiteMode.Strict;
+        });
+        services.AddAuthorizationBuilder().AddPolicy(AdminPolicy, p => p.RequireRole(Roles.Admin));
+
+        services.AddScoped<LoginService>();
+        services.AddScoped<StepUpVerifier>();
+        services.AddScoped<UserAdminService>();
+        services.AddScoped<AdminActions>();
+        services.AddSingleton<FirstAdminSetup>();
+    }
+
+    public const string AuthCookie = "NetSteer.Auth";
+    public const string AdminPolicy = "admin";
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "자체 서명 서버 인증서를 씁니다. PC 설치(MSI)에 넣을 서버 확인 값(공개 키 SHA-256): {Fingerprint}")]
     private static partial void LogSelfSigned(ILogger logger, string fingerprint);

@@ -38,7 +38,7 @@ public sealed class ServerFixture : IAsyncDisposable
 
     public HttpClient Client { get; }
 
-    public static async Task<ServerFixture> StartAsync(Action<ServerOptions>? configure = null)
+    public static async Task<ServerFixture> StartAsync(Action<ServerOptions>? configure = null, Action<WebApplicationBuilder>? setup = null)
     {
         var directory = Path.Combine(Path.GetTempPath(), "netsteer-server-" + Guid.NewGuid().ToString("N"));
         var time = new ManualTime(new DateTimeOffset(2026, 12, 17, 3, 0, 0, TimeSpan.Zero));
@@ -51,6 +51,7 @@ public sealed class ServerFixture : IAsyncDisposable
         });
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton<TimeProvider>(time);
+        setup?.Invoke(builder);
         var app = ServerHost.Build(builder, a => a.Use(FillConnection));
         await ServerHost.InitializeAsync(app);
         await app.StartAsync();
