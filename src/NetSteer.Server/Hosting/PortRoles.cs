@@ -73,7 +73,8 @@ public sealed class PortRoles
             headers.XContentTypeOptions = "nosniff";
             headers.ContentSecurityPolicy = "frame-ancestors 'none'";
             headers["Referrer-Policy"] = "no-referrer";
-            headers.CacheControl = "no-store";
+            headers.CacheControl = "no-cache, no-store"; // 위조 방지 토큰이 쓰는 값과 같게(다르면 덮어쓰며 경고를 남긴다)
+            headers.Pragma = "no-cache";
             return _next(context);
         }
 
