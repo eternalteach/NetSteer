@@ -42,7 +42,7 @@ jobs:
   installer:
     name: 설치 파일 (Windows)
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -76,6 +76,7 @@ jobs:
           if-no-files-found: error
       - name: MSI 확인(숨김 속성, 무인 설치와 제거)
         shell: pwsh
+        timeout-minutes: 45
         run: ./installer/Test-Installer.ps1 -MsiFolder artifacts/msi -Install
       - uses: actions/upload-artifact@v4
         if: failure()

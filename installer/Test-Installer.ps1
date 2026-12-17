@@ -53,7 +53,19 @@ foreach ($name in 'MODE', 'GROUP', 'SERVER_URL', 'ENROLL_TOKEN', 'POLICY_KEYS', 
 }
 
 function Invoke-Msi([string[]] $Arguments, [string] $Log) {
-    $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/l*v', "`"$Log`"")) -Wait -PassThru
+    # Start-Process -Wait는 자식 프로세스까지 기다려 멈출 수 있어, 프로세스만 시간 제한을 두고 기다린다.
+    Write-Host ("  [{0:HH:mm:ss}] msiexec {1}" -f (Get-Date), ($Arguments[0..1] -join ' '))
+    $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/l*v', "`"$Log`"")) -PassThru
+    $null = $process.Handle   # 끝난 뒤 ExitCode를 읽으려면 핸들을 먼저 잡아 둔다.
+    if (-not $process.WaitForExit(600000)) {
+        Write-Host '  10분 안에 끝나지 않아 멈춥니다. 기록 끝부분:'
+        Get-Content -LiteralPath $Log -Tail 80 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" }
+        Get-Process -Name msiexec, NetSteer* -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, StartTime | Out-String | Write-Host
+        Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+        return -1
+    }
+
+    Write-Host ("  [{0:HH:mm:ss}] 종료 코드 {1}" -f (Get-Date), $process.ExitCode)
     return $process.ExitCode
 }
 
