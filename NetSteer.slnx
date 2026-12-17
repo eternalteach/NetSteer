@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NetSteer.Contracts/NetSteer.Contracts.csproj" />
+    <Project Path="src/NetSteer.Core/NetSteer.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NetSteer.Tests/NetSteer.Tests.csproj" />
+  </Folder>
+</Solution>

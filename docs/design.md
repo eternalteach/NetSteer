@@ -323,15 +323,35 @@ flowchart TB
 - 관리자는 설정 프로그램의 "정책 편집" 모드에서 화면은 같게 쓰고, 저장하면 서명된 정책 파일이 만들어진다. 명령줄 도구로도 서명할 수 있다.
 - 무인 설치 예: `msiexec /i NetSteer.msi /qn POLICY_URL=\\fileserver\netsteer\team-a.policy.json POLICY_KEY=team-a.pub INSTALL_DRIVER=1`
 
+PC 설정에는 정책을 어디서 받을지만 적는다.
+
 ```json
 {
-  "management": { "mode": "managed", "policyUrl": "\\\\fileserver\\netsteer\\team-a.policy.json", "refreshMinutes": 15 },
-  "policy": {
-    "group": "team-a", "version": 12,
-    "locks": { "allowLocalRules": true, "allowPause": false, "allowUnmanage": false },
-    "networks": [ "..." ], "rules": [ "..." ], "primary": { "...": "..." },
-    "signature": "base64..."
-  }
+  "management": { "mode": "managed", "policyUrl": "\\\\fileserver\\netsteer\\team-a.policy.json", "refreshMinutes": 15 }
+}
+```
+
+정책 파일(`team-a.policy.json`)은 서명된 봉투다. `payload`는 정책 JSON의 UTF-8 바이트를 base64로 적은 것이고, 서명은 이 바이트에 그대로 한다. 그래서 JSON을 다시 정렬하거나 공백을 바꾸는 방식의 차이로 서명이 깨지지 않고, 서명을 확인하기 전에는 정책 내용을 읽지 않는다.
+
+```json
+{
+  "keyId": "3f9a…(공개 키 SPKI의 SHA-256, 16진수)",
+  "alg": "ES256",
+  "payload": "eyJ0eXBlIjoibmV0c3RlZXIucG9saWN5LzEiLCJncm91cCI6InRlYW0tYSIs…",
+  "signature": "base64(ECDSA P-256 서명, r||s 64바이트)"
+}
+```
+
+`payload`를 풀면 아래 정책 본문이 나온다. `type`이 있어 정책 서명을 원격 명령(`netsteer.command/1`)으로 바꿔 쓰지 못한다.
+
+```json
+{
+  "type": "netsteer.policy/1",
+  "group": "team-a", "version": 12,
+  "locks": { "allowLocalRules": true, "allowPause": false, "allowUnmanage": false },
+  "settings": { "networks": [ "..." ], "rules": [ "..." ], "primary": { "...": "..." } },
+  "protected": { "apps": [], "domains": [], "prefixes": [] },
+  "revokedKeyIds": []
 }
 ```
 
@@ -389,6 +409,7 @@ flowchart LR
 - 원격 명령도 같은 방식으로 서명하고 만료 시간(기본 10분)을 붙인다. PC는 서명이 맞고 기한이 안 지난 명령만 실행하므로, 데이터베이스에 직접 써 넣은 명령은 거부된다.
 - 서명 키는 관리자 PC마다 하나씩, 최소 2개를 등록한다. 관리자 PC를 잃으면 웹 화면에서 그 키를 폐기하고, 남은 키로 서명한 "키 교체" 정책을 배포해 PC들이 잃어버린 키를 더는 믿지 않게 한다.
 - 에이전트는 설치 때 받은 공개 키 목록으로 서명을 확인하고, 그룹 ID가 맞고 버전이 더 높을 때만 적용한다. 공유 정책 파일(B 방식)도 같은 형식과 서명을 쓴다.
+- 서명 형식(결정, 2026년 12월 16일): 정책과 명령 모두 봉투 형식(`keyId`, `alg`=`ES256`, `payload`, `signature`)을 쓴다. `payload`는 문서 JSON의 UTF-8 바이트를 base64로 적은 것이고, 그 바이트에 SHA-256 + ECDSA P-256으로 서명한다. 에이전트는 알고리즘, 폐기 여부, 키, 서명을 차례로 확인한 뒤에야 본문을 읽고, 본문의 `type`이 기대한 종류인지 본다. 원격 명령은 이 PC가 대상에 있는지, 발행 시각이 5분 넘게 미래가 아닌지, 유효 기간이 24시간을 넘지 않는지, 이미 실행한 명령이 아닌지도 확인한다. 예시는 "여러 PC 관리"의 정책 파일 예에 있다.
 
 **호스팅**
 

@@ -1,0 +1,17 @@
+{
+  "networks": [
+    { "id": "corp", "name": "유선 사내망", "kind": "wired", "match": { "ipRange": ["10.20.0.0/16"], "gateway": "10.20.0.1", "trust": "domainAuthenticated" }, "dns": ["10.20.0.10"] },
+    { "id": "equip", "name": "USB 랜(장비망)", "kind": "equipment", "match": { "adapterMac": "00-E0-4C-68-12-34" } },
+    { "id": "wifi", "name": "Wi-Fi", "kind": "wifi", "match": { "ssid": "HOME-5G" } },
+    { "id": "tether", "name": "휴대폰 테더링", "kind": "tethering", "match": { "adapterDescription": "Remote NDIS*" } },
+    { "id": "vpn", "name": "회사 VPN", "kind": "vpn", "readOnly": true, "match": { "adapterDescription": "*VPN*" } }
+  ],
+  "rules": [
+    { "name": "사내 서버", "type": "destination", "targets": ["10.0.0.0/8", "domain:corp.local"], "action": "route", "use": "corp", "fallback": "vpn", "whenDown": "block" },
+    { "name": "장비 관리", "type": "destination", "targets": ["192.168.10.0/24"], "action": "route", "use": "equip", "whenDown": "primary" },
+    { "name": "화상 회의 앱", "type": "app", "targets": ["%ProgramFiles%\\Zoom\\bin\\zoom.exe"], "action": "route", "use": "wifi", "except": ["10.0.0.0/8"], "whenDown": "primary" },
+    { "name": "파일 동기화 앱", "type": "app", "targets": ["C:\\Tools\\sync.exe"], "action": "deny", "use": "tether" }
+  ],
+  "primary": { "order": ["wifi", "corp", "tether"], "otherDefaults": "raiseMetric", "onFailure": "notify", "probe": "tcp://1.1.1.1:443", "failures": 3 },
+  "options": { "ipv6": true, "confirmSeconds": 30, "autoRollback": true }
+}
