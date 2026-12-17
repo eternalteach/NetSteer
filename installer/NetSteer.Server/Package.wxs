@@ -40,6 +40,10 @@
       <Files Include="$(var.PublishDir)**">
         <Exclude Files="$(var.PublishDir)NetSteer.Server.exe" />
         <Exclude Files="$(var.PublishDir)**\*.pdb" />
+        <!-- 서버가 App.Core를 거쳐 서비스 프로젝트를 참조해 서비스 실행 파일도 함께 나온다. 서버에는 필요 없다(라이브러리 dll만 씀). -->
+        <Exclude Files="$(var.PublishDir)NetSteer.Service.exe" />
+        <Exclude Files="$(var.PublishDir)NetSteer.Service.deps.json" />
+        <Exclude Files="$(var.PublishDir)NetSteer.Service.runtimeconfig.json" />
       </Files>
 
       <Component Id="ServerExe">
