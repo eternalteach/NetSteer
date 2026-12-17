@@ -47,13 +47,13 @@ internal sealed class MemoryDeviceIdentity : IDeviceIdentity, IDisposable
     public X509Certificate2 Install(string keyName, X509Certificate2 certificate)
     {
         using var linked = certificate.CopyWithPrivateKey(Keys[keyName]);
-        var stored = X509CertificateLoader.LoadPkcs12(linked.Export(X509ContentType.Pkcs12), null);
+        var stored = X509CertificateLoader.LoadPkcs12(linked.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable);
         Certificates[stored.Thumbprint] = stored;
         return Find(stored.Thumbprint)!;
     }
 
     public X509Certificate2? Find(string thumbprint) =>
-        Certificates.TryGetValue(thumbprint, out var c) ? X509CertificateLoader.LoadPkcs12(c.Export(X509ContentType.Pkcs12), null) : null;
+        Certificates.TryGetValue(thumbprint, out var c) ? X509CertificateLoader.LoadPkcs12(c.Export(X509ContentType.Pkcs12), null, X509KeyStorageFlags.Exportable) : null;
 
     public void Remove(string thumbprint)
     {

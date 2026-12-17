@@ -117,12 +117,23 @@ public static class CertificateSigningRequests
         {
             request = CertificateRequest.LoadSigningRequestPem(csrPem, HashAlgorithmName.SHA256);
         }
-        catch (Exception ex) when (ex is ArgumentException or AsnContentException)
+        catch (Exception ex) when (ex is ArgumentException or AsnContentException or PlatformNotSupportedException)
         {
+            // Windows(CNG)는 곡선 위에 없는 점이 든 공개 키를 PlatformNotSupportedException으로 알린다.
             throw new CryptographicException("인증서 요청을 읽을 수 없습니다.", ex);
         }
 
-        using var key = request.PublicKey.GetECDsaPublicKey() ?? throw new CryptographicException("장치 키는 ECDSA여야 합니다.");
+        ECDsa? read;
+        try
+        {
+            read = request.PublicKey.GetECDsaPublicKey();
+        }
+        catch (PlatformNotSupportedException ex)
+        {
+            throw new CryptographicException("인증서 요청의 공개 키를 읽을 수 없습니다.", ex);
+        }
+
+        using var key = read ?? throw new CryptographicException("장치 키는 ECDSA여야 합니다.");
         return key.KeySize == 256
             ? Convert.ToBase64String(request.PublicKey.ExportSubjectPublicKeyInfo())
             : throw new CryptographicException("장치 키는 ECDSA P-256이어야 합니다.");
