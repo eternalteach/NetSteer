@@ -1,0 +1,17 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <!-- PC용 MSI. installer\build.ps1이 먼저 publish한 폴더를 NetSteerPublishDir로 넘긴다. Windows에서만 빌드한다. -->
+  <PropertyGroup>
+    <ProductVersion Condition=" '$(ProductVersion)' == '' ">0.5.0</ProductVersion>
+    <OutputName>NetSteer-$(ProductVersion)</OutputName>
+    <Platform>x64</Platform>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <NetSteerPublishDir Condition=" '$(NetSteerPublishDir)' == '' ">$(MSBuildThisFileDirectory)..\..\artifacts\publish\pc\</NetSteerPublishDir>
+    <DefineConstants>ProductVersion=$(ProductVersion);PublishDir=$([MSBuild]::EnsureTrailingSlash('$(NetSteerPublishDir)'))</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SetupActions\SetupActions.csproj" />
+  </ItemGroup>
+</Project>

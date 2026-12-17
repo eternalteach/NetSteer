@@ -3,6 +3,7 @@
     <RootNamespace>NetSteer.Service</RootNamespace>
     <OutputType>Exe</OutputType>
     <AssemblyName>NetSteer.Service</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="NetSteer.Tests" />
