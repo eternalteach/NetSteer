@@ -13,6 +13,11 @@
             </StackPanel>
             <ListBox x:Name="OrderList" ItemsSource="{Binding Order}" Height="140" />
           </DockPanel>
+          <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0" TextWrapping="Wrap">
+            <Run Text="지정 대역만 쓰는 망(대표망이 되지 않음): " /><Run Text="{Binding RangesOnly, Mode=OneWay, Converter={StaticResource Join}}" />
+          </TextBlock>
+          <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap"
+                     Text="Windows 10부터는 어댑터 목록 순서도 이 순서(메트릭)를 따릅니다. 어떤 망에도 맞지 않는 어댑터는 맨 뒤로 갑니다. VPN 어댑터는 건드리지 않습니다." />
           <TextBlock Style="{StaticResource Heading}" Text="인터넷 확인" Margin="0,16,0,8" />
           <TextBlock Text="확인 주소(tcp://주소:포트)" />
           <TextBox x:Name="ProbeBox" Text="{Binding Probe, Mode=OneWay}" Margin="0,0,0,6" />

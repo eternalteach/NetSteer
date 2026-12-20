@@ -121,7 +121,11 @@ public sealed class TrayState
 }
 
 /// <summary>현황 화면의 어댑터 카드.</summary>
-public sealed record AdapterCard(string Title, string? NetworkId, bool StrongMatch, IReadOnlyList<string> Addresses, string? Gateway, IReadOnlyList<string> Dns, int Ipv4Metric, bool IsPrimary);
+/// <summary>Order는 Windows 어댑터 목록에서의 자리(1부터). 첫 번째 어댑터를 고르는 앱은 1번 어댑터의 IP를 쓴다.</summary>
+public sealed record AdapterCard(string Title, string? NetworkId, bool StrongMatch, IReadOnlyList<string> Addresses, string? Gateway, IReadOnlyList<string> Dns, int Ipv4Metric, bool IsPrimary)
+{
+    public int Order { get; init; }
+}
 
 /// <summary>현황 화면.</summary>
 public sealed class DashboardViewModel(INetSteerClient client) : ServiceViewModel(client)
@@ -181,7 +185,7 @@ public sealed class DashboardViewModel(INetSteerClient client) : ServiceViewMode
             return;
         }
 
-        Cards = [.. s.Adapters.Select(m => ToCard(m, s.PrimaryNetworkId))];
+        Cards = [.. s.Adapters.Select((m, i) => ToCard(m, s.PrimaryNetworkId) with { Order = i + 1 })];
         Rules = s.Rules;
         Primary = s.Paused ? "일시 중지됨" : s.PrimaryManagedByVpn ? "VPN이 관리" : s.PrimaryNetworkId ?? "없음";
         if (s.SkippedPrimaries.Count > 0)

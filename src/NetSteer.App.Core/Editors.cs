@@ -104,6 +104,7 @@ public sealed class NetworkEditor : ObservableObject
     private string _name = "";
     private NetworkKind _kind = NetworkKind.Wired;
     private bool _readOnly;
+    private bool _rangesOnly;
     private string _ssid = "";
     private string _ranges = "";
     private string _gateway = "";
@@ -124,6 +125,9 @@ public sealed class NetworkEditor : ObservableObject
     public NetworkKind Kind { get => _kind; set => Changed(ref _kind, value); }
 
     public bool ReadOnly { get => _readOnly; set => Changed(ref _readOnly, value); }
+
+    /// <summary>대역 규칙이 보낸 대역만 쓰고 대표망은 되지 않는 망(2단계).</summary>
+    public bool RangesOnly { get => _rangesOnly; set => Changed(ref _rangesOnly, value); }
 
     public string Ssid { get => _ssid; set => Changed(ref _ssid, value ?? ""); }
 
@@ -166,6 +170,7 @@ public sealed class NetworkEditor : ObservableObject
         _name = network?.Name ?? "";
         _kind = network?.Kind ?? NetworkKind.Wired;
         _readOnly = network?.ReadOnly ?? false;
+        _rangesOnly = network?.RangesOnly ?? false;
         _ssid = network?.Match.Ssid ?? "";
         _ranges = string.Join(Environment.NewLine, (network?.Match.IpRange ?? []).Select(p => p.ToString()));
         _gateway = network?.Match.Gateway?.ToString() ?? "";
@@ -228,6 +233,7 @@ public sealed class NetworkEditor : ObservableObject
             Name = Name.Trim(),
             Kind = Kind,
             ReadOnly = ReadOnly,
+            RangesOnly = RangesOnly,
             Match = new NetworkMatch
             {
                 AdapterId = Blank(AdapterId),

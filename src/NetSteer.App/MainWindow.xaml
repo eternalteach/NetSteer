@@ -64,6 +64,7 @@
                       </TextBlock>
                       <TextBlock>
                         <Run Text="IPv4 메트릭: " /><Run Text="{Binding Ipv4Metric, Mode=OneWay}" />
+                        <Run Text="  · Windows 어댑터 목록 " /><Run Text="{Binding Order, Mode=OneWay}" /><Run Text="번째" />
                       </TextBlock>
                     </StackPanel>
                   </Border>

@@ -41,7 +41,7 @@
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
               <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
-              <RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <Grid.Resources>
               <Style TargetType="TextBox"><Setter Property="Margin" Value="0,0,0,6" /></Style>
@@ -66,6 +66,8 @@
             <TextBlock Grid.Row="8" Text="강한 식별" />
             <ComboBox Grid.Row="8" Grid.Column="1" ItemsSource="{x:Static local:Choices.Trusts}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedValue="{Binding Trust}" />
             <CheckBox Grid.Row="9" Grid.Column="1" Content="읽기 전용(VPN처럼 NetSteer가 메트릭을 바꾸지 않음)" IsChecked="{Binding ReadOnly}" />
+            <CheckBox Grid.Row="10" Grid.Column="1" Margin="0,6,0,0" IsChecked="{Binding RangesOnly}"
+                      Content="지정 대역만 쓰기(대역 규칙이 보낸 대역만 이 망으로, 나머지는 다른 망으로)" />
           </Grid>
           <TextBlock Style="{StaticResource Hint}" Visibility="{Binding WeakIdentification, Converter={StaticResource Visible}}"
                      Text="강한 식별이 없으면 Wi-Fi 이름과 대역을 흉내 낸 가짜 망과 구별할 수 없어, 이 망은 사내 규칙의 출구로 쓰지 않습니다." />

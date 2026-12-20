@@ -119,6 +119,12 @@ public sealed class PrimaryViewModel(SettingsDraft draft) : ObservableObject
 
     public IReadOnlyList<string> Order => draft.Primary.Order;
 
+    /// <summary>"지정 대역만" 망: 대표망 순서에 있어도 대표망이 되지 않는다.</summary>
+    public IReadOnlyList<string> RangesOnly => [.. draft.Combined.Networks.Where(n => n.RangesOnly).Select(n => n.Id)];
+
+    /// <summary>실제로 대표망 후보가 되는 순서.</summary>
+    public IReadOnlyList<string> EffectiveOrder => [.. Order.Where(id => !RangesOnly.Contains(id))];
+
     public string Probe => draft.Primary.Probe;
 
     public int Failures => draft.Primary.Failures;
@@ -166,6 +172,7 @@ public sealed class PrimaryViewModel(SettingsDraft draft) : ObservableObject
     {
         Message = draft.SetPrimary(primary);
         Raise(nameof(Order));
+        Raise(nameof(EffectiveOrder));
         Raise(nameof(Probe));
         Raise(nameof(Failures));
         return Message is null;
