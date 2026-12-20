@@ -231,6 +231,7 @@ public sealed class Engine : IDisposable
             return Rollback(plan, applyId, $"점검 실패: {failedProbe}에 연결할 수 없음");
         }
 
+        plan = CheckAdapterOrder(host, plan, changes);
         var routes = RoutesAfter(current.Routes, changes);
         if (trigger == CycleTrigger.User)
         {
@@ -519,7 +520,22 @@ public sealed class Engine : IDisposable
         return [.. routes.Values];
     }
 
-    private static bool IsPlatformFailure(Exception ex) =>
+    /// <summary>
+    /// 메트릭을 바꿨으면 Windows가 돌려주는 어댑터 목록 순서가 NetSteer 순서를 따르는지 본다(2단계 기능 나).
+    /// 어긋나도 통신에는 문제가 없으므로 되돌리지 않고 경고만 남긴다.
+    /// </summary>
+    private Plan CheckAdapterOrder(HostSnapshot before, Plan plan, ChangeSet changes)
+    {
+        if (!changes.Changes.Any(c => c.Item is MetricItem))
+        {
+            return plan;
+        }
+
+        var issue = AdapterOrder.Compare(before, plan.Desired, _platform.Host.ReadHost());
+        return issue is null ? plan : plan with { Warnings = [.. plan.Warnings, issue] };
+    }
+
+        private static bool IsPlatformFailure(Exception ex) =>
         ex is InvalidOperationException or IOException or UnauthorizedAccessException
             or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException;
 

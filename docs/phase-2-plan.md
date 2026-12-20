@@ -37,16 +37,15 @@
 - Microsoft 문서(Windows Server "Configure the Order of Network Interfaces")에 따르면 Windows 10과 Windows Server 2016부터는 어댑터 바인딩 순서를 바꾸는 방법(고급 설정, `INetCfgComponentBindings::MoveBefore/MoveAfter`)이 **없어졌고**, 대신 **어댑터가 목록에 나오는 순서를 IPv4 또는 IPv6 인터페이스 메트릭이 정한다**(`GetAdaptersAddresses`). 경로 선택도 경로 메트릭과 인터페이스 메트릭의 합으로 정해진다.
 - 그래서 "첫 번째 어댑터"와 "메트릭 1순위"는 둘 다 **인터페이스 메트릭**으로 맞출 수 있다. 다른 방법(바인딩 순서 레지스트리 등)은 최신 Windows에서 쓰지 않는다.
 
-**지금(main)으로 이미 되는 것**
+**지금(main)으로 이미 되는 것(코드를 읽고 확인)**
 
-- NetSteer가 아는 망의 어댑터는 메트릭을 고정한다: 대표망 5, 나머지 대표망 순서대로 100부터, 순서에 없는 망 500. 이 어댑터들 사이의 목록 순서는 이미 NetSteer 순서다.
+- 연결된 어댑터는 VPN을 빼고 모두 메트릭을 고정한다(`PlanBuilder.PlanPrimary`): 대표망 5, 나머지 대표망 순서대로 100부터, 순서에 없는 망 **그리고 어떤 망에도 맞지 않는 어댑터**(가상 머신용 vEthernet, Docker 등)는 500. 그래서 메트릭 1순위와 어댑터 목록 첫 번째는 이미 NetSteer 대표망이다.
 
 **새로 만드는 것**
 
-- **NetSteer가 모르는 어댑터**(어떤 망에도 맞지 않는 어댑터, 예: 가상 머신용 vEthernet, Docker, 블루투스 PAN)는 지금 자동 메트릭 그대로라, 자동 메트릭이 낮으면 NetSteer 망들 사이나 앞에 끼어 "첫 번째 어댑터"가 될 수 있다. 옵션 `primary.orderAllAdapters`(기본 켬)를 켜면 이 어댑터들도 메트릭을 NetSteer 망보다 뒤(`Planner.UnmanagedMetric` = 900)로 고정한다. 저널에 기록되어 복원·기본값 복원·제거 때 자동 메트릭으로 돌아간다.
-  - **VPN 어댑터와 읽기 전용 망은 건드리지 않는다**(1단계 금지 규칙 그대로). 그래서 VPN 어댑터의 메트릭이 낮으면 VPN이 목록 앞에 올 수 있다. 이것은 회사 VPN 동작이라 바꾸지 않고, 현황에 그대로 보여 준다.
-  - 꺼진 어댑터(연결 안 됨)와 주소가 없는 어댑터는 건드리지 않는다.
-  - 전체 터널 VPN이 연결된 동안에는 1단계처럼 메트릭을 바꾸지 않는다.
+- **순서에 없는 것들 사이의 순서를 정하기**: 지금은 순서에 없는 망, "지정 대역만" 망, 모르는 어댑터가 모두 500이라 그들끼리의 목록 순서는 Windows 마음대로다. 앞으로는 순서에 없는 망과 "지정 대역만" 망은 설정의 망 순서대로 500, 510, 520…, 모르는 어댑터는 그 뒤 900(`Planner.UnmanagedMetric`)으로 둔다. 그래서 PC 전체 목록이 "대표망 → 대표망 순서의 나머지 → 지정 대역 망·순서에 없는 망(설정 순서) → 모르는 어댑터"가 된다.
+  - **VPN 어댑터와 읽기 전용 망은 건드리지 않는다**(1단계 금지 규칙 그대로). VPN 어댑터의 메트릭이 낮으면 VPN이 목록 앞에 올 수 있다. 회사 VPN 동작이라 바꾸지 않고 현황에 그대로 보여 준다.
+  - 꺼진 어댑터와 주소가 없는 주소 체계는 건드리지 않는다. 전체 터널 VPN이 연결된 동안에는 1단계처럼 메트릭을 바꾸지 않는다.
 - **IPv4와 IPv6를 같게**: 목록 순서는 IPv4나 IPv6 메트릭으로 정해지므로 두 주소 체계에 같은 값을 넣는다(지금도 같은 값이다. 테스트로 묶어 둔다).
 - **순서 확인**: 적용 후 점검 단계에서 Windows가 실제로 돌려주는 어댑터 목록 순서를 읽어, NetSteer가 기대한 순서와 다르면 경고(`AdapterOrderMismatch`, 복원은 하지 않음). 현황 화면에 "Windows 어댑터 순서"(실제 순서, 어느 망인지, 메트릭)를 보여 준다.
 - **이 기능이 못 하는 것**: 앱이 어댑터를 이름이나 설치 순서로 고르거나, 앱 자체 설정으로 고정한 경우는 바꾸지 못한다. 실제 앱이 메트릭 순서를 따르는지는 GB님 PC에서 확인해야 한다.
@@ -56,9 +55,6 @@
 ```csharp
 // NetworkProfile
 public bool RangesOnly { get; init; }
-
-// PrimarySettings
-public bool OrderAllAdapters { get; init; } = true;
 
 // Planner
 public const int UnmanagedMetric = 900;
@@ -71,11 +67,11 @@ Issue? Compare(IReadOnlyList<Guid> expected, HostSnapshot actual);        // 다
 RangesOnlyUnused, RangesOnlyLastExit, AdapterOrderMismatch
 ```
 
-- `PlanBuilder.PlanPrimary`: 대표망 후보 = `primary.order`에서 `rangesOnly` 망을 뺀 것. `OtherMetric`도 같은 목록 기준(`rangesOnly` 망은 500). `orderAllAdapters`면 매치되지 않은 어댑터(VPN·꺼짐·주소 없음 제외)에 900을 두 주소 체계 모두 넣는다.
+- `PlanBuilder.PlanPrimary`: 대표망 후보 = `primary.order`에서 `rangesOnly` 망을 뺀 것. `OtherMetric`: 후보 순서의 망은 100부터, 그 밖의 망(`rangesOnly` 포함)은 설정의 망 순서대로 500부터 10씩, 매치되지 않은 어댑터는 900.
 - `AdapterOrder.Expected`: 메트릭을 바꿀 어댑터는 계획 값, 안 바꾸는 어댑터(VPN 등)는 지금 메트릭으로 정렬한다. 같은 메트릭끼리 Windows 순서는 알 수 없으므로 비교하지 않는다.
 - `HostSnapshot.Adapters`는 Windows가 돌려준 순서 그대로 둔다(Platform이 그렇게 읽는지 확인하고, 아니면 고친다).
 - `Engine` 점검 단계: 메트릭을 바꾼 경우 호스트를 다시 읽어 순서를 비교하고 경고만 남긴다.
-- 화면: 망 편집에 "지정 대역만 쓰기", 대표망 화면에 "모든 어댑터 순서 맞추기"(기본 켬), 현황에 "Windows 어댑터 순서".
+- 화면: 망 편집에 "지정 대역만 쓰기", 대표망 화면에 "지정 대역만" 표시, 현황에 "Windows 어댑터 순서".
 
 ## 4. 테스트 범위
 
@@ -87,13 +83,13 @@ RangesOnlyUnused, RangesOnlyLastExit, AdapterOrderMismatch
 - [MUST] 다른 망이 모두 끊기면 대표망은 없고, 그 망의 기본 경로는 그대로이며 `RangesOnlyLastExit` 경고
 - [MUST] 그 망을 쓰는 대역 규칙이 없으면 `RangesOnlyUnused` 경고
 - [MUST] 기존 설정 파일(`rangesOnly` 없음)은 지금과 똑같이 계획된다
-- [MUST] 설정 파일 읽기·쓰기(JSON)에 `rangesOnly`, `orderAllAdapters`
+- [MUST] 설정 파일 읽기·쓰기(JSON)에 `rangesOnly`
 
 기능 나(Linux 단위 테스트)
 
-- [MUST] `orderAllAdapters`가 켜지면 매치되지 않은 연결된 어댑터가 IPv4·IPv6 모두 900을 받는다
+- [MUST] 매치되지 않은 연결된 어댑터는 주소가 있는 주소 체계마다 900을 받는다
+- [MUST] 순서에 없는 망과 `rangesOnly` 망은 설정의 망 순서대로 500, 510…을 받는다
 - [MUST] VPN 어댑터, 꺼진 어댑터는 메트릭 항목이 없다
-- [MUST] `orderAllAdapters`가 꺼지면 지금과 같다
 - [MUST] 전체 터널 VPN 연결 중에는 어떤 메트릭도 바꾸지 않는다
 - [MUST] NetSteer가 넣는 메트릭은 같은 어댑터에서 IPv4와 IPv6가 같다
 - [MUST] 기대 순서 계산: 대표망 → 나머지 순서 → 지정 대역 망·순서에 없는 망 → 모르는 어댑터, 안 바꾸는 어댑터(VPN)는 지금 메트릭 자리에 끼움

@@ -12,6 +12,9 @@ public static class Planner
     public const int OtherMetricStep = 10;
     public const int UnlistedMetric = 500;
 
+    /// <summary>어떤 망에도 맞지 않는 어댑터. 모든 망보다 뒤에 오게 해 Windows 어댑터 목록 순서도 NetSteer 순서를 따른다.</summary>
+    public const int UnmanagedMetric = 900;
+
     /// <summary>NetSteer가 넣는 대역 경로의 경로 메트릭. 가장 긴 일치가 먼저라 값은 같은 대역끼리만 의미가 있다.</summary>
     public const int RouteMetric = 10;
 

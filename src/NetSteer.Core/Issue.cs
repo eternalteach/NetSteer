@@ -39,6 +39,15 @@ public enum IssueCode
     /// <summary>그룹 정책 NRPT가 있어 로컬 NRPT가 쓰이지 않는다.</summary>
     NrptLocked,
 
+    /// <summary>"지정 대역만" 망인데 그 망으로 보내는 대역 규칙이 없다.</summary>
+    RangesOnlyUnused,
+
+    /// <summary>다른 망이 모두 끊겨 "지정 대역만" 망이 나머지 트래픽의 마지막 출구가 됐다.</summary>
+    RangesOnlyLastExit,
+
+    /// <summary>Windows가 돌려준 어댑터 목록 순서가 NetSteer가 정한 메트릭 순서와 다르다.</summary>
+    AdapterOrderMismatch,
+
     /// <summary>관리 모드인데 확인된 정책이 아직 없어 아무것도 적용하지 않는다.</summary>
     PolicyNotReceived,
 
