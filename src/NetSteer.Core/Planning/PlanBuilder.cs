@@ -55,7 +55,8 @@ internal sealed class PlanBuilder
 
     private string? PlanPrimary()
     {
-        var primary = _config.Primary.Order.FirstOrDefault(id => Connected(id) is not null);
+        var primary = PrimaryCandidates().FirstOrDefault(id => Connected(id) is not null);
+        WarnRangesOnly(primary);
         _primary = primary is null ? null : Connected(primary);
         if (_host.Vpn.TunnelsEverything)
         {
@@ -335,9 +336,48 @@ internal sealed class PlanBuilder
     private bool IsReadOnly(string? networkId) =>
         networkId is not null && _networks.TryGetValue(networkId, out var n) && (n.ReadOnly || n.Kind == NetworkKind.Vpn);
 
+    /// <summary>대표망 순서에서 "지정 대역만" 망을 뺀 것.</summary>
+    private List<string> PrimaryCandidates() =>
+        [.. _config.Primary.Order.Where(id => !(_networks.TryGetValue(id, out var n) && n.RangesOnly))];
+
+    /// <summary>
+    /// 대표망 순서의 망은 100부터, 그 밖의 망("지정 대역만" 포함)은 망 목록 순서대로 500부터, 어떤 망에도 맞지 않는 어댑터는 900.
+    /// Windows 10부터 어댑터 목록 순서도 인터페이스 메트릭을 따르므로 이 값이 PC 전체의 어댑터 순서가 된다.
+    /// </summary>
     private int OtherMetric(string? networkId)
     {
-        var index = networkId is null ? -1 : _config.Primary.Order.ToList().IndexOf(networkId);
-        return index < 0 ? Planner.UnlistedMetric : Planner.OtherMetricBase + (index * Planner.OtherMetricStep);
+        if (networkId is null)
+        {
+            return Planner.UnmanagedMetric;
+        }
+
+        var index = PrimaryCandidates().IndexOf(networkId);
+        if (index >= 0)
+        {
+            return Planner.OtherMetricBase + (index * Planner.OtherMetricStep);
+        }
+
+        var listed = _config.Networks.Select(n => n.Id).ToList().IndexOf(networkId);
+        return Math.Min(Planner.UnlistedMetric + (Math.Max(listed, 0) * Planner.OtherMetricStep), Planner.UnmanagedMetric - Planner.OtherMetricStep);
+    }
+
+    private void WarnRangesOnly(string? primary)
+    {
+        foreach (var network in _config.Networks.Where(n => n.RangesOnly))
+        {
+            var used = _config.Rules.Any(r => r.Enabled && r.Type == RuleType.Destination && r.Action == RuleAction.Route
+                && (r.Use == network.Id || r.Fallback == network.Id));
+            if (!used)
+            {
+                _warnings.Add(Issue.Warning(IssueCode.RangesOnlyUnused, network.Id,
+                    $"'{network.Name}' 망은 지정 대역만 쓰도록 했지만 이 망으로 보내는 대역 규칙이 없습니다."));
+            }
+
+            if (primary is null && Connected(network.Id) is not null)
+            {
+                _warnings.Add(Issue.Warning(IssueCode.RangesOnlyLastExit, network.Id,
+                    $"다른 망이 모두 끊겨 나머지 트래픽도 '{network.Name}' 망으로 나갑니다."));
+            }
+        }
     }
 }

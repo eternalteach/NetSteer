@@ -45,6 +45,9 @@ public sealed record NetworkProfile
     /// <summary>VPN처럼 NetSteer가 경로·메트릭·DNS를 바꾸지 않는 망.</summary>
     public bool ReadOnly { get; init; }
 
+    /// <summary>대역 규칙이 보낸 대역만 쓰는 망. 대표망 후보에서 빠지고 나머지 트래픽은 다른 망으로 나간다(2단계).</summary>
+    public bool RangesOnly { get; init; }
+
     public NetworkMatch Match { get; init; } = new();
 
     /// <summary>도메인 규칙에 쓸 이 망의 DNS 서버. 비우면 어댑터 값을 쓴다.</summary>
